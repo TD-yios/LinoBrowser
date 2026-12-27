@@ -2,7 +2,7 @@
 
 Lino Browser is licensed under [GPL-3.0](LICENSE). This repository redistributes and/or depends on third-party software that remains subject to its own licenses. This file lists the projects Lino uses so attribution stays complete.
 
-Unless noted otherwise, versions are what currently ships: SwiftPM versions as resolved by Xcode (constraint in `project.yml`), others as pinned in build scripts or bundled resource headers / manifests. Last checked: 2026-12-20.
+Unless noted otherwise, versions are what currently ships: SwiftPM versions as resolved in `Package.resolved` (constraint in `project.yml`), Rust crates as locked in `rust/lino-cable/Cargo.lock`, and others as pinned in build scripts or bundled resource headers / manifests. Last checked: 2026-12-27.
 
 ---
 
@@ -57,17 +57,17 @@ Declared in `project.yml` and linked into the app (or Debug builds).
 ### FaviconFinder
 
 - Project: [will-lumley/FaviconFinder](https://github.com/will-lumley/FaviconFinder)
-- Version: `5.1.5+` (constraint `from: 5.1.5`)
+- Version: `5.1.5` (constraint `from: 5.1.5`)
 - Use: website favicon discovery across HTML `<link>` tags, Web Application Manifests, and `/favicon.ico`
 - License: MIT
 
 #### Transitive SwiftPM packages (via FaviconFinder)
 
-- **[scinfu/SwiftSoup](https://github.com/scinfu/SwiftSoup)** (MIT) — HTML5 DOM parser used by `FaviconFinder`
+- **[scinfu/SwiftSoup](https://github.com/scinfu/SwiftSoup)** (`2.15.1`, MIT) — HTML5 DOM parser used by `FaviconFinder`
 
 ---
 
-## Bundled native binary
+## Bundled native binary & static library
 
 ### sing-box
 
@@ -75,9 +75,30 @@ Declared in `project.yml` and linked into the app (or Debug builds).
 - Version: `1.14.7` (override with `SING_BOX_VERSION` / `SING_BOX_REF`)
 - Local path: `lino/Resources/bin/sing-box`
 - Build script: `scripts/build-sing-box.sh`
-- Default build tags: `with_quic,with_utls` (`CGO_ENABLED=0`; built separately for arm64 and x86_64 release DMGs)
+- Default build tags: `with_quic,with_utls,with_clash_api` (`CGO_ENABLED=0`; built separately for arm64 and x86_64 release DMGs)
 - Use: embedded proxy / tunnel helper shipped inside the app bundle
 - License: GPL-3.0-or-later (upstream also adds a name/association restriction; see upstream `LICENSE`)
+
+### Rust crates in `liblino_cable.a` (`rust/lino-cable`)
+
+Lino’s first-party `rust/lino-cable` static library (`lino/Resources/lib/liblino_cable.a`, built via `scripts/build-passkey-cable.sh`) implements FIDO caBLE v2 / Hybrid Passkey transport and links the following direct Rust crates (exact locked versions from `rust/lino-cable/Cargo.lock`):
+
+| Crate | Version | License | Project |
+| --- | --- | --- | --- |
+| `base64` | `0.23.1` | MIT OR Apache-2.0 | [marshallpierce/rust-base64](https://github.com/marshallpierce/rust-base64) |
+| `btleplug` | `0.11.8` | MIT / Apache-2.0 / BSD-3-Clause | [deviceplug/btleplug](https://github.com/deviceplug/btleplug) |
+| `crypto-glue` | `0.2.3` | MPL-2.0 | [kanidm/crypto-glue](https://github.com/kanidm/crypto-glue) |
+| `futures` | `0.3.34` | MIT OR Apache-2.0 | [rust-lang/futures-rs](https://github.com/rust-lang/futures-rs) |
+| `hex` | `0.4.3` | MIT OR Apache-2.0 | [KokaKiwi/rust-hex](https://github.com/KokaKiwi/rust-hex) |
+| `serde` | `1.0.230` | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
+| `serde_cbor_2` | `0.13.0` | MIT OR Apache-2.0 | [kanidm/cbor](https://github.com/kanidm/cbor) |
+| `serde_json` | `1.0.157` | MIT OR Apache-2.0 | [serde-rs/json](https://github.com/serde-rs/json) |
+| `tokio` | `1.54.2` | MIT | [tokio-rs/tokio](https://github.com/tokio-rs/tokio) |
+| `tokio-tungstenite` | `0.28.0` | MIT | [snapview/tokio-tungstenite](https://github.com/snapview/tokio-tungstenite) |
+| `url` | `2.5.9` | MIT OR Apache-2.0 | [servo/rust-url](https://github.com/servo/rust-url) |
+| `uuid` | `1.29.3` | Apache-2.0 OR MIT | [uuid-rs/uuid](https://github.com/uuid-rs/uuid) |
+
+The full dependency graph (258 crates locked in `rust/lino-cable/Cargo.lock`) uses MIT, Apache-2.0, BSD-2/3-Clause, MPL-2.0, Unicode-3.0, and Unlicense terms.
 
 ---
 
@@ -164,7 +185,7 @@ These are Lino’s own resources and are listed here only to avoid confusion wit
 
 ## Apple system frameworks
 
-Lino links Apple-provided frameworks such as WebKit, Network, LocalAuthentication, SwiftUI, AppKit, and SwiftData. Those remain subject to Apple’s applicable SDK / OS terms and are not reproduced here.
+Lino links Apple-provided frameworks such as WebKit, AuthenticationServices, Network, LocalAuthentication, CoreBluetooth, Security, SwiftUI, AppKit, and SwiftData. Those remain subject to Apple’s applicable SDK / OS terms and are not reproduced here.
 
 ---
 
