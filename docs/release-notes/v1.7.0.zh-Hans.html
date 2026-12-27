@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 12px 16px;
+    font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+    color: -apple-system-label;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+  li {
+    margin: 5px 0;
+  }
+</style>
+</head>
+<body>
+  <h2>Lino 1.7.0 更新内容</h2>
+  <ul>
+    <li><strong>空间切换栏增强</strong>：支持横向滚动与按住 Cmd 拖拽排序空间、悬停显示空间名称提示、侧边栏显示打开标签数（可在设置开关）、新建空间自动预填随机 Emoji，以及通用设置中新增触觉反馈开关。</li>
+    <li><strong>长会话 WebKit 与广告拦截加固</strong>：广告拦截编译器升级至 v14（无损合并相邻域名规则，更新后自动本地重编译并保留白名单），修复 CoreLibs 脚本观察器泄漏，强化标签深度冻结/恢复超时保护并优化 8 GB 内存策略阈值。</li>
+    <li><strong>自动填充、通行密钥与图标优化</strong>：修复滚动延迟扫描期间的自动填充变更丢失并支持提交后检测，主线程外预热 Touch ID 可用性，修复 SVG 图标栅格化并发竞态。</li>
+    <li><strong>侧边栏、手势与界面修复</strong>：修复空间滑动切页不同步与底部点击死区，修复浮动侧边栏拖拽调宽、扩展工具栏锚点跨空间同步，以及引导页卡片裁剪与设置栏对齐问题。</li>
+  </ul>
+</body>
+</html>
