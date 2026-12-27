@@ -227,20 +227,49 @@ class LauncherViewModel: ObservableObject {
         onDismiss: () -> Void
     ) {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != initialURL else {
+        guard !trimmed.isEmpty else {
             onDismiss()
             return
         }
 
-        if suggestionsInput == input,
-           let suggestion = suggestions.first(where: { $0.id == focusedElement })
-        {
+        let currentSuggestion: LauncherSuggestion? = suggestionsInput == input
+            ? suggestions.first(where: { $0.id == focusedElement })
+            : nil
+
+        if trimmed == initialURL, !(hasUserMovedFocus && currentSuggestion != nil) {
+            onDismiss()
+            return
+        }
+
+        if let suggestion = currentSuggestion {
             suggestion.action()
+        } else if let completion = matchingInlineCompletion(for: input) {
+            onNavigate(completion.targetURL.absoluteString)
         } else {
             // Return can arrive before SwiftUI delivers the text change and builds suggestions.
             onNavigate(trimmed)
         }
         onDismiss()
+    }
+
+    private func matchingInlineCompletion(for input: String) -> InlineCompletion? {
+        guard !suppressInlineCompletion,
+              let completion = inlineCompletion,
+              !input.isEmpty,
+              !input.contains(where: \.isWhitespace)
+        else {
+            return nil
+        }
+        if completion.typedPrefix == input {
+            return completion
+        }
+        let full = completion.typedPrefix + completion.suffix
+        guard input.count >= completion.typedPrefix.count,
+              full.lowercased().hasPrefix(input.lowercased())
+        else {
+            return nil
+        }
+        return completion
     }
 
     func executeCommand() {

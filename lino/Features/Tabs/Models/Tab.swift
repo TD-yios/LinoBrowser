@@ -96,6 +96,8 @@ class Tab: ObservableObject, Identifiable {
     @Transient @Published var hasNavigationError: Bool = false
     @Transient @Published var navigationError: Error?
     @Transient @Published var failedURL: URL?
+    @Transient private var pendingRetryURL: URL?
+    @Transient private var activeReloadRequestGeneration: UInt64?
     @Transient let hoverState = TabHoverState()
     @Transient var hoveredLinkURL: String? {
         get { hoverState.hoveredLinkURL }
@@ -409,6 +411,8 @@ class Tab: ObservableObject, Identifiable {
 
     func goForward() {
         lastAccessedAt = Date()
+        pendingRetryURL = nil
+        activeReloadRequestGeneration = nil
         if hasNavigationError {
             clearNavigationError()
         }
@@ -418,6 +422,8 @@ class Tab: ObservableObject, Identifiable {
 
     func goBack() {
         lastAccessedAt = Date()
+        pendingRetryURL = nil
+        activeReloadRequestGeneration = nil
         if canDismissErrorToPreviousPage, let committedURL = browserPage?.currentURL {
             clearNavigationError()
             updateURL(committedURL)
@@ -616,6 +622,8 @@ class Tab: ObservableObject, Identifiable {
 
     func loadURL(_ urlString: String) {
         lastAccessedAt = Date()
+        pendingRetryURL = nil
+        activeReloadRequestGeneration = nil
         let input = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // 1) Try to construct a direct URL (has scheme or valid domain+TLD/IP)
@@ -676,6 +684,8 @@ class Tab: ObservableObject, Identifiable {
         browserPage?.teardown()
         browserPage = nil
         pageDelegate = nil
+        pendingRetryURL = nil
+        activeReloadRequestGeneration = nil
         isWebViewReady = false
         isLoading = false
         navigationState.update(isLoading: false, canGoBack: false, canGoForward: false)
@@ -700,12 +710,13 @@ class Tab: ObservableObject, Identifiable {
 
     func clearNavigationError() {
         let clear = {
-            guard self.hasNavigationError || self.navigationError != nil || self.failedURL != nil else {
+            guard self.hasNavigationError || self.navigationError != nil || self.failedURL != nil || self.pendingRetryURL != nil else {
                 return
             }
             self.hasNavigationError = false
             self.navigationError = nil
             self.failedURL = nil
+            self.pendingRetryURL = nil
             self.navigationState.update(
                 isLoading: self.isLoading,
                 canGoBack: self.canGoBack,
@@ -727,6 +738,8 @@ class Tab: ObservableObject, Identifiable {
     func continueToInsecureSite() {
         let url = failedURL ?? self.url
         guard let host = url.host else { return }
+        pendingRetryURL = nil
+        activeReloadRequestGeneration = nil
         browserPage?.bypassSSL(for: host)
         clearNavigationError()
         browserPage?.load(URLRequest(url: url))
@@ -789,20 +802,47 @@ class Tab: ObservableObject, Identifiable {
             return
         }
         guard let page = browserPage else { return }
-        let retryTarget = hasNavigationError ? (failedURL ?? url) : nil
-        if retryTarget != nil {
+        let retryTarget: URL? = if hasNavigationError {
+            failedURL ?? url
+        } else if let pendingRetryURL {
+            pendingRetryURL
+        } else if page.currentURL == nil {
+            url
+        } else {
+            nil
+        }
+        if hasNavigationError {
             clearNavigationError()
         }
+        pendingRetryURL = retryTarget
         isLoading = true
         loadingProgress = 10.0
         navigationState.update(isLoading: true, canGoBack: canGoBack, canGoForward: canGoForward)
 
         let navigationGeneration = page.navigationGeneration
         let requestGeneration = page.beginNavigationRequest()
+        activeReloadRequestGeneration = requestGeneration
         let performReload: () -> Void = { [weak self, weak page] in
-            guard let self, let page, self.browserPage === page,
-                  page.navigationGeneration == navigationGeneration,
-                  page.navigationRequestGeneration == requestGeneration else { return }
+            guard let self, let page, self.browserPage === page else { return }
+            guard page.navigationGeneration == navigationGeneration,
+                  page.navigationRequestGeneration == requestGeneration
+            else {
+                if self.activeReloadRequestGeneration == requestGeneration {
+                    self.activeReloadRequestGeneration = nil
+                    self.pendingRetryURL = nil
+                    if !page.isLoading, self.isLoading {
+                        self.isLoading = false
+                        self.navigationState.update(
+                            isLoading: false,
+                            canGoBack: self.canGoBack,
+                            canGoForward: self.canGoForward
+                        )
+                    }
+                }
+                return
+            }
+            self.activeReloadRequestGeneration = nil
+            self.pendingRetryURL = nil
             if let retryTarget {
                 page.load(URLRequest(url: retryTarget, cachePolicy: .reloadIgnoringLocalCacheData))
             } else {

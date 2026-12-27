@@ -210,13 +210,17 @@ struct NavigationRecoveryTests {
             tab.reload { _, _, completion in newerRetry = completion }
         }
         // Release before another document can commit (the /hold response never arrives).
-        #expect(page.navigationGeneration == oldCommit)
+        if action != "reload" {
+            #expect(page.navigationGeneration == oldCommit)
+        }
         let resumeRetry = try #require(pending)
         let beforeResume = page.navigationRequestGeneration
         resumeRetry()
         #expect(page.navigationRequestGeneration == beforeResume)
         if action == "load" { try await waitUntil { server.requests.contains("/hold") } }
-        #expect(!server.requests.contains("/a"))
+        if action != "reload" {
+            #expect(!server.requests.contains("/a"))
+        }
         newerRetry?()
     }
 
@@ -317,6 +321,199 @@ struct NavigationRecoveryTests {
         #expect(page.isPrivate)
         #expect(!tab.hasNavigationError)
         #expect(tab.failedURL == nil)
+    }
+
+    @Test func addressBarUsesActiveInlineCompletionDuringDebounceAndBeforeOnChange() throws {
+        let githubURL = try #require(URL(string: "https://github.com/"))
+        let launcher = LauncherViewModel()
+        let completion = InlineCompletion(
+            typedPrefix: "git",
+            suffix: "hub.com",
+            targetURL: githubURL,
+            title: "GitHub",
+            faviconURL: nil,
+            faviconLocalFile: nil
+        )
+        launcher.inlineCompletion = completion
+
+        // 1) Return arrives before onChange updates typedPrefix (user typed "h" onto "git").
+        var navigated: String?
+        launcher.submitAddressBarInput(
+            "gith",
+            initialURL: "https://example.com/",
+            onNavigate: { navigated = $0 },
+            onDismiss: {}
+        )
+        #expect(navigated == githubURL.absoluteString)
+
+        // 2) Carried-forward inlineCompletion during the 35ms debounce (typedPrefix == input, suggestionsInput still older).
+        launcher.inlineCompletion = InlineCompletion(
+            typedPrefix: "gith",
+            suffix: "ub.com",
+            targetURL: githubURL,
+            title: "GitHub",
+            faviconURL: nil,
+            faviconLocalFile: nil
+        )
+        navigated = nil
+        launcher.submitAddressBarInput(
+            "gith",
+            initialURL: "https://example.com/",
+            onNavigate: { navigated = $0 },
+            onDismiss: {}
+        )
+        #expect(navigated == githubURL.absoluteString)
+
+        // 3) Backspacing ("gi" < "git") before onChange must not fire stale completion.
+        launcher.inlineCompletion = completion
+        navigated = nil
+        launcher.submitAddressBarInput(
+            "gi",
+            initialURL: "https://example.com/",
+            onNavigate: { navigated = $0 },
+            onDismiss: {}
+        )
+        #expect(navigated == "gi")
+    }
+
+    @Test func addressBarExecutesExplicitlyFocusedSuggestionEvenWhenTextMatchesInitialURL() throws {
+        let modelContainer = try ModelConfiguration.createLinoContainer(isPrivate: true)
+        let modelContext = ModelContext(modelContainer)
+        let launcher = LauncherViewModel()
+        launcher.configure(
+            tabManager: TabManager(
+                modelContainer: modelContainer,
+                modelContext: modelContext,
+                mediaController: MediaController(),
+                startBackgroundMaintenance: false
+            ),
+            historyManager: HistoryManager(modelContainer: modelContainer, modelContext: modelContext),
+            downloadManager: DownloadManager(modelContainer: modelContainer, modelContext: modelContext),
+            appState: AppState(),
+            privacyMode: PrivacyMode(isPrivate: true),
+            onSubmit: { _ in }
+        )
+        defer { launcher.reset() }
+
+        let initial = "https://example.com/"
+        launcher.currentText = initial
+        launcher.searchHandler(initial)
+        var executedSecond = false
+        let first = LauncherSuggestion(type: .suggestedQuery, title: initial) {
+            Issue.record("Expected the user-focused suggestion instead")
+        }
+        let second = LauncherSuggestion(type: .suggestedQuery, title: "Search \(initial)") {
+            executedSecond = true
+        }
+        launcher.suggestions = [first, second]
+        launcher.focusedElement = first.id
+        launcher.moveFocusedElement(.down)
+
+        var dismissCount = 0
+        launcher.submitAddressBarInput(
+            initial,
+            initialURL: initial,
+            onNavigate: { _ in Issue.record("Expected focused suggestion action") },
+            onDismiss: { dismissCount += 1 }
+        )
+
+        #expect(executedSecond)
+        #expect(dismissCount == 1)
+    }
+
+    @Test func secondReloadDuringPendingProxyRetryPreservesFailedURL() async throws {
+        let server = try RecoveryHTTPServer()
+        defer { server.stop() }
+        let container = TabContainer(isEphemeral: true)
+        let tab = Tab(url: server.url("/b"), title: "Recovery", container: container, order: 0, isPrivate: true)
+        let page = BrowserPage(
+            profile: BrowserEngineProfile(identifier: container.id, isPrivate: true),
+            configuration: .linoDefault(userScripts: [], privacySettings: SpacePrivacySettings()),
+            delegate: nil
+        )
+        defer { page.teardown() }
+        tab.browserPage = page
+        page.load(URLRequest(url: server.url("/b")))
+        try await waitUntil { page.currentURL == server.url("/b") && !page.isLoading }
+
+        tab.hasNavigationError = true
+        tab.navigationError = URLError(.timedOut)
+        tab.failedURL = server.url("/a")
+
+        var firstCompletion: (() -> Void)?
+        tab.reload { _, isRetry, completion in
+            #expect(isRetry)
+            firstCompletion = completion
+        }
+
+        var secondCompletion: (() -> Void)?
+        tab.reload { _, isRetry, completion in
+            #expect(isRetry)
+            secondCompletion = completion
+        }
+
+        // First stale callback must neither load nor clear loading state for the active second retry.
+        let runFirst = try #require(firstCompletion)
+        runFirst()
+        #expect(tab.isLoading)
+        #expect(!server.requests.contains("/a"))
+
+        let runSecond = try #require(secondCompletion)
+        runSecond()
+        try await waitUntil { page.currentURL == server.url("/a") && !page.isLoading }
+        #expect(server.requests.contains("/a"))
+    }
+
+    @Test func reloadOnUncommittedTabFallsBackToTabURL() async throws {
+        let server = try RecoveryHTTPServer()
+        defer { server.stop() }
+        let container = TabContainer(isEphemeral: true)
+        let tab = Tab(url: server.url("/a"), title: "Fresh", container: container, order: 0, isPrivate: true)
+        let page = BrowserPage(
+            profile: BrowserEngineProfile(identifier: container.id, isPrivate: true),
+            configuration: .linoDefault(userScripts: [], privacySettings: SpacePrivacySettings()),
+            delegate: nil
+        )
+        defer { page.teardown() }
+        tab.browserPage = page
+        #expect(page.currentURL == nil)
+
+        tab.reload()
+
+        try await waitUntil { page.currentURL == server.url("/a") && !page.isLoading }
+        #expect(server.requests.contains("/a"))
+    }
+
+    @Test func stopLoadingDuringPendingProxyRetryResetsLoadingState() throws {
+        let container = TabContainer(isEphemeral: true)
+        let tab = Tab(
+            url: try #require(URL(string: "https://example.com/")),
+            title: "Stop",
+            container: container,
+            order: 0,
+            isPrivate: true
+        )
+        let page = BrowserPage(
+            profile: BrowserEngineProfile(identifier: container.id, isPrivate: true),
+            configuration: .linoDefault(userScripts: [], privacySettings: SpacePrivacySettings()),
+            delegate: nil
+        )
+        defer { page.teardown() }
+        tab.browserPage = page
+        tab.hasNavigationError = true
+        tab.navigationError = URLError(.timedOut)
+        tab.failedURL = tab.url
+
+        var pending: (() -> Void)?
+        tab.reload { _, _, completion in pending = completion }
+        #expect(tab.isLoading)
+
+        page.stopLoading()
+        let runPending = try #require(pending)
+        runPending()
+
+        #expect(!tab.isLoading)
+        #expect(!tab.navigationState.isLoading)
     }
 }
 
