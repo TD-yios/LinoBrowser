@@ -470,6 +470,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var deferredScrollListenerBody: Any?
     private var scrollSettledCallbacks: [() -> Void] = []
     private var lastNativeHoveredURL: String?
+    private var hasCapturedScrollForCurrentHide = false
 
     // Find-in-page state
     private var activeFindQuery: String = ""
@@ -1848,7 +1849,38 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return zoomSteps.last(where: { $0 < clamped - 0.005 }) ?? minimumPageZoom
     }
 
+    func captureScrollStateBeforeHide() {
+        guard freezeState == .active,
+              !isTornDown,
+              !webView.isLoading,
+              !hasCapturedScrollForCurrentHide,
+              webView.url != nil
+        else {
+            return
+        }
+        hasCapturedScrollForCurrentHide = true
+        webView.evaluateJavaScript(
+            "window.__linoScrollGuard && window.__linoScrollGuard.capture();",
+            completionHandler: nil
+        )
+    }
+
+    func restoreScrollStateAfterShow() {
+        let shouldRestore = hasCapturedScrollForCurrentHide
+        hasCapturedScrollForCurrentHide = false
+        guard shouldRestore, !isTornDown, !webView.isLoading else {
+            return
+        }
+        evaluateJavaScript(
+            "window.__linoScrollGuard && window.__linoScrollGuard.restore(true);",
+            completion: nil
+        )
+    }
+
     func setHidden(_ hidden: Bool) {
+        if hidden, !webView.isHidden {
+            captureScrollStateBeforeHide()
+        }
         if webView.isHidden != hidden {
             webView.isHidden = hidden
         }
@@ -2587,6 +2619,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         clearDeferredScrollUpdates()
         scrollSettledCallbacks.removeAll()
+        hasCapturedScrollForCurrentHide = false
         urlObservation?.invalidate()
         titleObservation?.invalidate()
         loadingObservation?.invalidate()
@@ -3495,6 +3528,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         provisionalRequestURL = nil
         pendingFormOrPostRedirect = false
         clearDeferredScrollUpdates()
+        hasCapturedScrollForCurrentHide = false
         navigationGeneration &+= 1
         lastNavigationErrorMessage = nil
         clearUserscriptMenuCommands()

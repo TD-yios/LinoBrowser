@@ -304,7 +304,7 @@ class Tab: ObservableObject, Identifiable {
 
         if isKnownOnDisk {
             if self.faviconLocalFile != saveURL {
-                LocalFavIconCache.invalidate(saveURL)
+                LocalFavIconCache.clearMissing(saveURL)
                 self.faviconLocalFile = saveURL
             }
             if !hasNewPreferredIcon, !isStaleOnDisk {

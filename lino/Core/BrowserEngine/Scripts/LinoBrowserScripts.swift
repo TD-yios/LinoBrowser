@@ -241,8 +241,14 @@ enum LinoBrowserScripts {
             headObserver.observe(document.head, { childList: true });
         }
 
-        window.addEventListener('popstate', () => notifyChange(true));
-        window.addEventListener('hashchange', () => notifyChange(true));
+        function clearScrollGuard() {
+            if (window.__linoScrollGuard && typeof window.__linoScrollGuard.clear === 'function') {
+                window.__linoScrollGuard.clear();
+            }
+        }
+
+        window.addEventListener('popstate', () => { clearScrollGuard(); notifyChange(true); });
+        window.addEventListener('hashchange', () => { clearScrollGuard(); notifyChange(true); });
         window.addEventListener('pageshow', (event) => {
             if (event && event.persisted) {
                 faviconDirty = true;
@@ -252,6 +258,7 @@ enum LinoBrowserScripts {
         const origPushState = history.pushState;
         history.pushState = function() {
             const ret = origPushState.apply(this, arguments);
+            clearScrollGuard();
             notifyChange(true);
             return ret;
         };
@@ -675,6 +682,237 @@ enum LinoBrowserScripts {
             });
         } catch (_) {}
 
+    })();
+
+    (function () {
+        if (window.__linoScrollGuard && typeof window.__linoScrollGuard.capture === 'function') {
+            return;
+        }
+
+        const SKIP_TAGS = new Set([
+            'SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD', 'TITLE', 'NOSCRIPT', 'TEMPLATE',
+            'BR', 'HR', 'IMG', 'SVG', 'PATH', 'G', 'CIRCLE', 'RECT', 'LINE', 'POLYGON',
+            'POLYLINE', 'ELLIPSE', 'USE', 'DEFS', 'SYMBOL', 'CLIPPATH', 'MASK', 'STOP',
+            'LINEARGRADIENT', 'RADIALGRADIENT', 'SPAN', 'A', 'B', 'I', 'U', 'S', 'EM',
+            'STRONG', 'SMALL', 'SUB', 'SUP', 'MARK', 'ABBR', 'TIME', 'CODE', 'KBD', 'VAR',
+            'SAMP', 'LABEL', 'INPUT', 'BUTTON', 'OPTION', 'OPTGROUP', 'SOURCE', 'TRACK',
+            'WBR', 'COL', 'COLGROUP', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'DT', 'DD'
+        ]);
+        const MIN_OFFSET = 20;
+        const MAX_CONTAINERS = 16;
+        const MAX_NODES = 60000;
+        const MAX_SHADOW_DEPTH = 8;
+
+        let captured = null;
+        let restoreToken = 0;
+        let restoreStartedAt = 0;
+        let raf1 = 0;
+        let raf2 = 0;
+        let timer1 = null;
+        let timer2 = null;
+
+        function cancelRestoreTimers() {
+            restoreToken += 1;
+            if (raf1) { cancelAnimationFrame(raf1); raf1 = 0; }
+            if (raf2) { cancelAnimationFrame(raf2); raf2 = 0; }
+            if (timer1 !== null) { clearTimeout(timer1); timer1 = null; }
+            if (timer2 !== null) { clearTimeout(timer2); timer2 = null; }
+        }
+
+        function clear() {
+            cancelRestoreTimers();
+            captured = null;
+            restoreStartedAt = 0;
+        }
+
+        function wrapRef(el) {
+            return typeof WeakRef === 'function' ? new WeakRef(el) : el;
+        }
+
+        function unwrapRef(ref) {
+            if (!ref) return null;
+            return typeof ref.deref === 'function' ? ref.deref() : ref;
+        }
+
+        function collectScrolledContainers() {
+            const root = document.scrollingElement || document.documentElement || document.body;
+            const items = [];
+            let visited = 0;
+
+            function record(el, isRoot) {
+                const top = el.scrollTop;
+                const left = el.scrollLeft;
+                if (Math.abs(top) <= MIN_OFFSET && Math.abs(left) <= MIN_OFFSET) return;
+                items.push({
+                    ref: wrapRef(el),
+                    top: top,
+                    left: left,
+                    isRoot: isRoot,
+                    id: !isRoot && el.id ? String(el.id) : '',
+                    testId: !isRoot && el.getAttribute ? (el.getAttribute('data-testid') || '') : ''
+                });
+            }
+
+            if (root) {
+                record(root, true);
+            }
+
+            function scanRoot(nodeRoot, depth) {
+                if (!nodeRoot || depth > MAX_SHADOW_DEPTH || visited >= MAX_NODES) return;
+                const list = nodeRoot.getElementsByTagName
+                    ? nodeRoot.getElementsByTagName('*')
+                    : nodeRoot.querySelectorAll('*');
+                for (let i = 0; i < list.length && visited < MAX_NODES; i++) {
+                    visited += 1;
+                    const el = list[i];
+                    if (el.shadowRoot) {
+                        scanRoot(el.shadowRoot, depth + 1);
+                    }
+                    if (el === root || SKIP_TAGS.has(el.tagName)) continue;
+                    record(el, false);
+                }
+            }
+
+            scanRoot(document, 0);
+
+            if (items.length > MAX_CONTAINERS) {
+                items.sort((a, b) => {
+                    if (a.isRoot !== b.isRoot) return a.isRoot ? -1 : 1;
+                    return Math.max(Math.abs(b.top), Math.abs(b.left))
+                        - Math.max(Math.abs(a.top), Math.abs(a.left));
+                });
+                items.length = MAX_CONTAINERS;
+            }
+            return items;
+        }
+
+        function capture() {
+            try {
+                if (!document.documentElement) return;
+                const now = performance.now();
+                const href = location.href;
+                if (captured && captured.href === href && (now - captured.ts) < 400) {
+                    return;
+                }
+                const hadPendingRestore = captured && captured.href === href && restoreStartedAt > 0 && (now - restoreStartedAt) < 350;
+                const previousItems = hadPendingRestore ? captured.items : null;
+                cancelRestoreTimers();
+                const items = collectScrolledContainers();
+                if (items.length > 0) {
+                    captured = { href: href, ts: now, items: items };
+                } else if (previousItems && previousItems.length > 0) {
+                    // Rapid tab flip away before a collapsed container finished restoring: keep prior snapshot.
+                    captured = { href: href, ts: now, items: previousItems };
+                } else {
+                    captured = null;
+                }
+            } catch (_) {}
+        }
+
+        function resolveElement(item) {
+            let el = unwrapRef(item.ref);
+            if (el && el.isConnected) return el;
+            if (item.isRoot) {
+                el = document.scrollingElement || document.documentElement || document.body;
+                if (el && el.isConnected) return el;
+            }
+            if (item.id) {
+                el = document.getElementById(item.id);
+                if (el && el.isConnected) return el;
+            }
+            if (item.testId && typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+                el = document.querySelector('[data-testid="' + CSS.escape(item.testId) + '"]');
+                if (el && el.isConnected) return el;
+            }
+            return null;
+        }
+
+        function applyOnce(force) {
+            try {
+                if (!captured || captured.href !== location.href) {
+                    clear();
+                    return;
+                }
+                if (!force && document.hidden) return;
+                for (let i = 0; i < captured.items.length; i++) {
+                    const item = captured.items[i];
+                    const el = resolveElement(item);
+                    if (!el) continue;
+                    const wantY = Math.abs(item.top) > MIN_OFFSET;
+                    const wantX = Math.abs(item.left) > MIN_OFFSET;
+                    const collapsedY = wantY && Math.abs(el.scrollTop) <= 2 && (el.scrollHeight - el.clientHeight) > MIN_OFFSET;
+                    const collapsedX = wantX && Math.abs(el.scrollLeft) <= 2 && (el.scrollWidth - el.clientWidth) > MIN_OFFSET;
+                    if (!collapsedY && !collapsedX) continue;
+                    const nextTop = collapsedY ? item.top : el.scrollTop;
+                    const nextLeft = collapsedX ? item.left : el.scrollLeft;
+                    try {
+                        if (typeof el.scrollTo === 'function') {
+                            el.scrollTo({ top: nextTop, left: nextLeft, behavior: 'instant' });
+                        } else {
+                            if (collapsedY) el.scrollTop = nextTop;
+                            if (collapsedX) el.scrollLeft = nextLeft;
+                        }
+                    } catch (_) {
+                        if (collapsedY) el.scrollTop = nextTop;
+                        if (collapsedX) el.scrollLeft = nextLeft;
+                    }
+                }
+            } catch (_) {}
+        }
+
+        function restore(force) {
+            try {
+                if (!captured || captured.items.length === 0) return;
+                if (captured.href !== location.href) {
+                    clear();
+                    return;
+                }
+                if (!force && document.hidden) return;
+                cancelRestoreTimers();
+                const token = restoreToken;
+                restoreStartedAt = performance.now();
+                applyOnce(!!force);
+                raf1 = requestAnimationFrame(() => {
+                    raf1 = 0;
+                    if (token !== restoreToken) return;
+                    applyOnce(!!force);
+                    raf2 = requestAnimationFrame(() => {
+                        raf2 = 0;
+                        if (token !== restoreToken) return;
+                        applyOnce(!!force);
+                    });
+                });
+                timer1 = setTimeout(() => {
+                    timer1 = null;
+                    if (token !== restoreToken) return;
+                    applyOnce(!!force);
+                }, 120);
+                timer2 = setTimeout(() => {
+                    timer2 = null;
+                    if (token !== restoreToken) return;
+                    applyOnce(!!force);
+                    captured = null;
+                    restoreStartedAt = 0;
+                }, 280);
+            } catch (_) {}
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) {
+                capture();
+            } else {
+                restore(false);
+            }
+        });
+        window.addEventListener('pagehide', clear);
+
+        try {
+            Object.defineProperty(window, '__linoScrollGuard', {
+                value: Object.freeze({ capture: capture, restore: restore, clear: clear }),
+                enumerable: false,
+                configurable: true
+            });
+        } catch (_) {}
     })();
     """
 

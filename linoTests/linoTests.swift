@@ -651,6 +651,20 @@ struct LinoTests {
         #expect(received == [url])
     }
 
+    @Test @MainActor func localFavIconCacheClearMissingPreservesCachedImage() throws {
+        let url = try #require(URL(string: "file:///tmp/lino-favicon-clear-missing-\(UUID().uuidString).png"))
+        let image = NSImage(size: NSSize(width: 16, height: 16))
+        LocalFavIconCache.shared.setObject(image, forKey: url as NSURL, cost: 16 * 16 * 4)
+        defer { LocalFavIconCache.invalidate(url) }
+
+        LocalFavIconCache.markMissing(url)
+        #expect(LocalFavIconCache.isKnownMissing(url))
+
+        LocalFavIconCache.clearMissing(url)
+        #expect(!LocalFavIconCache.isKnownMissing(url))
+        #expect(LocalFavIconCache.shared.object(forKey: url as NSURL) === image)
+    }
+
     @Test func bundledEmojiSetParsesCleanlyInCompactFormat() throws {
         let url = try #require(Bundle.main.url(forResource: "emoji-set", withExtension: "json"))
         let data = try Data(contentsOf: url)

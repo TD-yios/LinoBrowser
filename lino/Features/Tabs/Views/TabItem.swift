@@ -80,10 +80,14 @@ enum LocalFavIconCache {
         missingLock.unlock()
     }
 
-    static func invalidate(_ url: URL) {
+    static func clearMissing(_ url: URL) {
         missingLock.lock()
         missingURLs.remove(url)
         missingLock.unlock()
+    }
+
+    static func invalidate(_ url: URL) {
+        clearMissing(url)
         shared.removeObject(forKey: url as NSURL)
     }
 
@@ -112,6 +116,14 @@ struct LocalFavIcon: View {
     @State private var image: NSImage?
     @State private var loadedURL: URL?
 
+    init(faviconLocalFile: URL?, textColor: Color) {
+        self.faviconLocalFile = faviconLocalFile
+        self.textColor = textColor
+        let cached = faviconLocalFile.flatMap { LocalFavIconCache.shared.object(forKey: $0 as NSURL) }
+        _image = State(initialValue: cached)
+        _loadedURL = State(initialValue: cached != nil ? faviconLocalFile : nil)
+    }
+
     var body: some View {
         Group {
             if let resolved = currentImage {
@@ -126,6 +138,9 @@ struct LocalFavIcon: View {
                     .scaledToFit()
                     .frame(width: 16, height: 16)
                     .foregroundColor(textColor)
+                    .onAppear {
+                        loadFaviconIfNeeded(for: faviconLocalFile)
+                    }
             }
         }
         .onAppear {
@@ -162,8 +177,12 @@ struct LocalFavIcon: View {
             }
             return
         }
-        // `currentImage` already reads `LocalFavIconCache.shared` synchronously; avoid redundant @State writes.
-        if LocalFavIconCache.shared.object(forKey: localURL as NSURL) != nil {
+        // Mirror cache hits into @State so mounted rows survive NSCache eviction and memory-pressure clears.
+        if let cached = LocalFavIconCache.shared.object(forKey: localURL as NSURL) {
+            if loadedURL != localURL || image !== cached {
+                loadedURL = localURL
+                image = cached
+            }
             return
         }
         if LocalFavIconCache.isKnownMissing(localURL) {

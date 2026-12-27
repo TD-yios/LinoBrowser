@@ -64,6 +64,9 @@ final class BrowserPageHostView: NSView {
             }
         }
         let previousPage = hostedPage
+        if let previousPage, previousPage !== newPage, !keepPreviousCompositing {
+            previousPage.captureScrollStateBeforeHide()
+        }
         host(contentView: newPage?.contentView, keepPreviousCompositing: keepPreviousCompositing)
         if let previousPage, previousPage !== newPage, !keepPreviousCompositing {
             previousPage.setHidden(true)
@@ -71,6 +74,7 @@ final class BrowserPageHostView: NSView {
         }
         if let newPage {
             newPage.setHidden(false)
+            newPage.restoreScrollStateAfterShow()
         }
         hostedPage = newPage
         pruneDeadPages()
@@ -121,6 +125,12 @@ final class BrowserPageHostView: NSView {
             previousHost.releaseHostedContentView(newContentView)
         }
 
+        var frameChanged = false
+        if bounds.width > 0, bounds.height > 0, newContentView.frame != bounds {
+            newContentView.frame = bounds
+            frameChanged = true
+        }
+
         if newContentView.superview !== self {
             if newContentView.superview != nil {
                 newContentView.removeFromSuperview()
@@ -136,11 +146,6 @@ final class BrowserPageHostView: NSView {
             }
         }
 
-        var frameChanged = false
-        if bounds.width > 0, bounds.height > 0, newContentView.frame != bounds {
-            newContentView.frame = bounds
-            frameChanged = true
-        }
         newContentView.isHidden = false
         hostedContentView = newContentView
 

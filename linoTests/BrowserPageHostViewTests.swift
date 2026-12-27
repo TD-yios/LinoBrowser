@@ -1798,6 +1798,137 @@ struct BrowserPageHostViewTests {
         #expect(listener.modifierFlags.isEmpty)
     }
 
+    @Test func scrollGuardRestoresCollapsedInnerAndShadowContainersAcrossTabDetachAndClearsOnPushState() async throws {
+        let host = makeHost()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: LinoBrowserScripts.userScripts(),
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+
+        let webView = try #require(page.contentView as? WKWebView)
+        host.host(page: page)
+
+        let html = """
+        <!doctype html>
+        <html>
+        <head><style>
+          html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+          .wrap { display: flex; height: 100vh; }
+          #chat { flex: 1; overflow-y: auto; scroll-behavior: smooth; }
+          #auto { width: 200px; overflow-y: auto; }
+          #rev { width: 200px; overflow-y: auto; display: flex; flex-direction: column-reverse; }
+          #shadow-host { width: 200px; height: 100vh; }
+          .row { height: 150px; flex-shrink: 0; }
+        </style></head>
+        <body>
+          <div class="wrap">
+            <div id="chat"></div>
+            <div id="auto"></div>
+            <div id="rev"></div>
+            <div id="shadow-host"></div>
+          </div>
+          <script>
+            const chat = document.getElementById('chat');
+            const autoEl = document.getElementById('auto');
+            const rev = document.getElementById('rev');
+            for (let i = 0; i < 40; i++) {
+              const c = document.createElement('div'); c.className = 'row'; c.textContent = 'C' + i; chat.appendChild(c);
+              const a = document.createElement('div'); a.className = 'row'; a.textContent = 'A' + i; autoEl.appendChild(a);
+              const r = document.createElement('div'); r.className = 'row'; r.textContent = 'R' + i; rev.appendChild(r);
+            }
+            const sr = document.getElementById('shadow-host').attachShadow({ mode: 'open' });
+            sr.innerHTML = '<style>#sc{height:100vh;overflow-y:auto;}.m{height:150px;}</style><div id="sc"></div>';
+            const sc = sr.getElementById('sc');
+            for (let i = 0; i < 40; i++) {
+              const m = document.createElement('div'); m.className = 'm'; m.textContent = 'S' + i; sc.appendChild(m);
+            }
+            window.__ready = true;
+          </script>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://chat.example.com/c/1"))
+
+        var ready = false
+        for _ in 0..<80 {
+            let ok = (try? await webView.evaluateJavaScript("window.__ready === true && !!window.__linoScrollGuard") as? Bool) ?? false
+            if ok {
+                ready = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try #require(ready)
+
+        _ = try await webView.evaluateJavaScript("""
+            document.getElementById('chat').scrollTo({ top: 2400, behavior: 'instant' });
+            document.getElementById('auto').scrollTo({ top: 1500, behavior: 'instant' });
+            document.getElementById('rev').scrollTo({ top: -1200, behavior: 'instant' });
+            document.getElementById('shadow-host').shadowRoot.getElementById('sc').scrollTo({ top: 1800, behavior: 'instant' });
+        """)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        // Detach tab (captures current scrolled containers before hiding/removing from superview).
+        host.host(page: nil)
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        // Simulate WebKit/SPA collapsing #chat, #rev, and Shadow DOM #sc to 0 while #auto moved to a new non-zero position (e.g. auto-scroll to bottom).
+        _ = try await webView.evaluateJavaScript("""
+            document.getElementById('chat').scrollTo({ top: 0, behavior: 'instant' });
+            document.getElementById('rev').scrollTo({ top: 0, behavior: 'instant' });
+            document.getElementById('shadow-host').shadowRoot.getElementById('sc').scrollTo({ top: 0, behavior: 'instant' });
+            document.getElementById('auto').scrollTo({ top: 3200, behavior: 'instant' });
+        """)
+
+        // Re-attach tab: collapsed containers must restore instantaneously; non-zero #auto must be untouched.
+        host.host(page: page)
+        try await Task.sleep(nanoseconds: 180_000_000)
+
+        let restored = try #require(
+            try await webView.evaluateJavaScript("""
+                [
+                    Math.round(document.getElementById('chat').scrollTop),
+                    Math.round(document.getElementById('auto').scrollTop),
+                    Math.round(document.getElementById('rev').scrollTop),
+                    Math.round(document.getElementById('shadow-host').shadowRoot.getElementById('sc').scrollTop)
+                ]
+            """) as? [Int]
+        )
+        #expect(restored.count == 4)
+        #expect(abs(restored[0] - 2400) <= 5)
+        #expect(abs(restored[1] - 3200) <= 5)
+        #expect(abs(restored[2] - (-1200)) <= 5)
+        #expect(abs(restored[3] - 1800) <= 5)
+
+        // Wait past restore window, then verify SPA pushState clears any captured snapshot.
+        try await Task.sleep(nanoseconds: 200_000_000)
+        host.host(page: nil)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        _ = try await webView.evaluateJavaScript("""
+            history.pushState({}, '', '/c/2');
+            document.getElementById('chat').scrollTo({ top: 0, behavior: 'instant' });
+        """)
+        host.host(page: page)
+        try await Task.sleep(nanoseconds: 180_000_000)
+
+        let afterNav = (try? await webView.evaluateJavaScript("Math.round(document.getElementById('chat').scrollTop)") as? Int) ?? -1
+        #expect(afterNav == 0)
+    }
+
     private func makeHost() -> BrowserPageHostView {
         BrowserPageHostView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     }
