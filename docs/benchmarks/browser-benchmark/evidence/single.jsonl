@@ -1,0 +1,100 @@
+{"key":"lino","r":0,"task":"cold","ms":2663.963,"ok":true}
+{"key":"lino","r":0,"task":"book","id":0,"ms":74.434,"ok":true}
+{"key":"lino","r":0,"task":"book","id":1,"ms":19.784,"ok":true}
+{"key":"lino","r":0,"task":"book","id":2,"ms":17.888,"ok":true}
+{"key":"lino","r":0,"task":"book","id":3,"ms":15.961,"ok":true}
+{"key":"lino","r":0,"task":"book","id":4,"ms":13.66,"ok":true}
+{"key":"lino","r":0,"task":"dom","ms":512.779,"ok":true,"mib":411.672,"deltaMib":230.25,"processes":10,"newProcesses":3}
+{"key":"lino","r":0,"task":"api","ms":96.701,"ok":true}
+{"key":"lino","r":0,"task":"click","ms":58.036,"ok":true}
+{"key":"lino","r":0,"task":"png","ms":105.236,"ok":true}
+{"key":"lino","r":1,"task":"cold","ms":177.809,"ok":true}
+{"key":"lino","r":1,"task":"book","id":1,"ms":24.025,"ok":true}
+{"key":"lino","r":1,"task":"book","id":2,"ms":12.428,"ok":true}
+{"key":"lino","r":1,"task":"book","id":3,"ms":11.69,"ok":true}
+{"key":"lino","r":1,"task":"book","id":4,"ms":12.168,"ok":true}
+{"key":"lino","r":1,"task":"book","id":0,"ms":12.574,"ok":true}
+{"key":"lino","r":1,"task":"dom","ms":525.39,"ok":true,"mib":456.031,"deltaMib":242.75,"processes":10,"newProcesses":1}
+{"key":"lino","r":1,"task":"api","ms":92.9,"ok":true}
+{"key":"lino","r":1,"task":"click","ms":60.762,"ok":true}
+{"key":"lino","r":1,"task":"png","ms":120.834,"ok":true}
+{"key":"lino","r":2,"task":"cold","ms":242.355,"ok":true}
+{"key":"lino","r":2,"task":"book","id":2,"ms":25.34,"ok":true}
+{"key":"lino","r":2,"task":"book","id":3,"ms":14.809,"ok":true}
+{"key":"lino","r":2,"task":"book","id":4,"ms":15.804,"ok":true}
+{"key":"lino","r":2,"task":"book","id":0,"ms":14.205,"ok":true}
+{"key":"lino","r":2,"task":"book","id":1,"ms":26.415,"ok":true}
+{"key":"lino","r":2,"task":"dom","ms":541.657,"ok":true,"mib":593.844,"deltaMib":232.313,"processes":10,"newProcesses":1}
+{"key":"lino","r":2,"task":"api","ms":94.895,"ok":true}
+{"key":"lino","r":2,"task":"click","ms":58.037,"ok":true}
+{"key":"lino","r":2,"task":"png","ms":66.452,"ok":true}
+{"key":"lino","r":3,"task":"cold","ms":109.492,"ok":true}
+{"key":"lino","r":3,"task":"book","id":3,"ms":24.711,"ok":true}
+{"key":"lino","r":3,"task":"book","id":4,"ms":14.342,"ok":true}
+{"key":"lino","r":3,"task":"book","id":0,"ms":11.647,"ok":true}
+{"key":"lino","r":3,"task":"book","id":1,"ms":12.653,"ok":true}
+{"key":"lino","r":3,"task":"book","id":2,"ms":12.234,"ok":true}
+{"key":"lino","r":3,"task":"dom","ms":523.436,"ok":true,"mib":590.078,"deltaMib":189.094,"processes":10,"newProcesses":1}
+{"key":"lino","r":3,"task":"api","ms":78.773,"ok":true}
+{"key":"lino","r":3,"task":"click","ms":54.148,"ok":true}
+{"key":"lino","r":3,"task":"png","ms":72.288,"ok":true}
+{"key":"lino","r":4,"task":"cold","ms":135.977,"ok":true}
+{"key":"lino","r":4,"task":"book","id":4,"ms":23.397,"ok":true}
+{"key":"lino","r":4,"task":"book","id":0,"ms":14.067,"ok":true}
+{"key":"lino","r":4,"task":"book","id":1,"ms":12.36,"ok":true}
+{"key":"lino","r":4,"task":"book","id":2,"ms":12.604,"ok":true}
+{"key":"lino","r":4,"task":"book","id":3,"ms":13.532,"ok":true}
+{"key":"lino","r":4,"task":"dom","ms":527.634,"ok":true,"mib":592.75,"deltaMib":189.25,"processes":10,"newProcesses":1}
+{"key":"lino","r":4,"task":"api","ms":78.628,"ok":true}
+{"key":"lino","r":4,"task":"click","ms":54.982,"ok":true}
+{"key":"lino","r":4,"task":"png","ms":72.007,"ok":true}
+{"key": "chrome", "r": 0, "task": "cold", "ms": 2802.495, "ok": true}
+{"key": "chrome", "r": 0, "task": "book", "id": 0, "ms": 38.019, "ok": true}
+{"key": "chrome", "r": 0, "task": "book", "id": 1, "ms": 77.338, "ok": true}
+{"key": "chrome", "r": 0, "task": "book", "id": 2, "ms": 16.762, "ok": true}
+{"key": "chrome", "r": 0, "task": "book", "id": 3, "ms": 11.826, "ok": true}
+{"key": "chrome", "r": 0, "task": "book", "id": 4, "ms": 16.836, "ok": true}
+{"key": "chrome", "r": 0, "task": "dom", "ms": 327.019, "ok": true, "mib": 699.344, "processes": 7}
+{"key": "chrome", "r": 0, "task": "api", "ms": 59.729, "ok": true}
+{"key": "chrome", "r": 0, "task": "click", "ms": 55.192, "ok": true}
+{"key": "chrome", "r": 0, "task": "png", "ms": 184.43, "ok": true}
+{"key": "chrome", "r": 1, "task": "cold", "ms": 1440.384, "ok": true}
+{"key": "chrome", "r": 1, "task": "book", "id": 1, "ms": 90.807, "ok": true}
+{"key": "chrome", "r": 1, "task": "book", "id": 2, "ms": 38.174, "ok": true}
+{"key": "chrome", "r": 1, "task": "book", "id": 3, "ms": 19.443, "ok": true}
+{"key": "chrome", "r": 1, "task": "book", "id": 4, "ms": 16.961, "ok": true}
+{"key": "chrome", "r": 1, "task": "book", "id": 0, "ms": 13.305, "ok": true}
+{"key": "chrome", "r": 1, "task": "dom", "ms": 257.238, "ok": true, "mib": 747.938, "processes": 7}
+{"key": "chrome", "r": 1, "task": "api", "ms": 53.448, "ok": true}
+{"key": "chrome", "r": 1, "task": "click", "ms": 39.311, "ok": true}
+{"key": "chrome", "r": 1, "task": "png", "ms": 163.628, "ok": true}
+{"key": "chrome", "r": 2, "task": "cold", "ms": 2683.657, "ok": true}
+{"key": "chrome", "r": 2, "task": "book", "id": 2, "ms": 42.721, "ok": true}
+{"key": "chrome", "r": 2, "task": "book", "id": 3, "ms": 68.801, "ok": true}
+{"key": "chrome", "r": 2, "task": "book", "id": 4, "ms": 16.662, "ok": true}
+{"key": "chrome", "r": 2, "task": "book", "id": 0, "ms": 11.76, "ok": true}
+{"key": "chrome", "r": 2, "task": "book", "id": 1, "ms": 14.511, "ok": true}
+{"key": "chrome", "r": 2, "task": "dom", "ms": 255.978, "ok": true, "mib": 756.813, "processes": 7}
+{"key": "chrome", "r": 2, "task": "api", "ms": 31.27, "ok": true}
+{"key": "chrome", "r": 2, "task": "click", "ms": 45.93, "ok": true}
+{"key": "chrome", "r": 2, "task": "png", "ms": 144.33, "ok": true}
+{"key": "chrome", "r": 3, "task": "cold", "ms": 1572.846, "ok": true}
+{"key": "chrome", "r": 3, "task": "book", "id": 3, "ms": 63.06, "ok": true}
+{"key": "chrome", "r": 3, "task": "book", "id": 4, "ms": 87.105, "ok": true}
+{"key": "chrome", "r": 3, "task": "book", "id": 0, "ms": 31.571, "ok": true}
+{"key": "chrome", "r": 3, "task": "book", "id": 1, "ms": 19.575, "ok": true}
+{"key": "chrome", "r": 3, "task": "book", "id": 2, "ms": 23.473, "ok": true}
+{"key": "chrome", "r": 3, "task": "dom", "ms": 249.598, "ok": true, "mib": 741.344, "processes": 7}
+{"key": "chrome", "r": 3, "task": "api", "ms": 44.315, "ok": true}
+{"key": "chrome", "r": 3, "task": "click", "ms": 36.129, "ok": true}
+{"key": "chrome", "r": 3, "task": "png", "ms": 156.309, "ok": true}
+{"key": "chrome", "r": 4, "task": "cold", "ms": 1262.064, "ok": true}
+{"key": "chrome", "r": 4, "task": "book", "id": 4, "ms": 92.373, "ok": true}
+{"key": "chrome", "r": 4, "task": "book", "id": 0, "ms": 32.377, "ok": true}
+{"key": "chrome", "r": 4, "task": "book", "id": 1, "ms": 17.104, "ok": true}
+{"key": "chrome", "r": 4, "task": "book", "id": 2, "ms": 16.277, "ok": true}
+{"key": "chrome", "r": 4, "task": "book", "id": 3, "ms": 12.18, "ok": true}
+{"key": "chrome", "r": 4, "task": "dom", "ms": 256.016, "ok": true, "mib": 754.422, "processes": 7}
+{"key": "chrome", "r": 4, "task": "api", "ms": 49.188, "ok": true}
+{"key": "chrome", "r": 4, "task": "click", "ms": 42.096, "ok": true}
+{"key": "chrome", "r": 4, "task": "png", "ms": 150.233, "ok": true}
