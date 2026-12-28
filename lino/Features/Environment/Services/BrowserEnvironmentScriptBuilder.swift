@@ -1034,19 +1034,55 @@ enum BrowserEnvironmentScriptBuilder {
                         const m = canvasFontRe.exec(s);
                         return m ? m[1] + sanitizeFontList(m[2]) : s;
                     };
+                    const sanitizedCanvasFontCache = new Map();
+                    const resolveCanvasFontEntry = (raw) => {
+                        let entry = sanitizedCanvasFontCache.get(raw);
+                        if (entry !== undefined) return entry;
+                        const clean = sanitizeCanvasFont(raw);
+                        entry = { raw: raw, clean: clean, needsSwap: clean !== raw };
+                        if (sanitizedCanvasFontCache.size >= 64) sanitizedCanvasFontCache.clear();
+                        sanitizedCanvasFontCache.set(raw, entry);
+                        return entry;
+                    };
                     [win.CanvasRenderingContext2D, win.OffscreenCanvasRenderingContext2D].forEach((C) => {
                         if (!C || !C.prototype) return;
                         const fd = Object.getOwnPropertyDescriptor(C.prototype, 'font');
                         if (!fd || typeof fd.get !== 'function' || typeof fd.set !== 'function') return;
                         const origGetFont = fd.get;
                         const origSetFont = fd.set;
+                        const ctxFontState = new WeakMap();
+                        patchAccessor(C.prototype, 'font', null, (set) => function(v) {
+                            const res = set.call(this, v);
+                            if (typeof v === 'string') {
+                                const entry = resolveCanvasFontEntry(v);
+                                // Cache only when no swap is needed; if a swap is needed, store the normalized readback lazily.
+                                if (!entry.needsSwap) {
+                                    ctxFontState.set(this, entry);
+                                } else {
+                                    ctxFontState.delete(this);
+                                }
+                            } else {
+                                ctxFontState.delete(this);
+                            }
+                            return res;
+                        });
+                        if (typeof C.prototype.restore === 'function') {
+                            patchMethod(C.prototype, 'restore', (orig) => function() {
+                                ctxFontState.delete(this);
+                                return orig.apply(this, arguments);
+                            });
+                        }
                         patchMethod(C.prototype, 'measureText', (orig) => function() {
-                            let cur;
-                            try { cur = origGetFont.call(this); } catch (_) { return orig.apply(this, arguments); }
-                            const next = sanitizeCanvasFont(cur);
-                            if (next === cur) return orig.apply(this, arguments);
-                            origSetFont.call(this, next);
-                            try { return orig.apply(this, arguments); } finally { origSetFont.call(this, cur); }
+                            let state = ctxFontState.get(this);
+                            if (state === undefined) {
+                                let cur;
+                                try { cur = origGetFont.call(this); } catch (_) { return orig.apply(this, arguments); }
+                                state = resolveCanvasFontEntry(cur);
+                                ctxFontState.set(this, state);
+                            }
+                            if (!state.needsSwap) return orig.apply(this, arguments);
+                            origSetFont.call(this, state.clean);
+                            try { return orig.apply(this, arguments); } finally { origSetFont.call(this, state.raw); }
                         });
                     });
                     if (win.CSSStyleDeclaration && win.CSSStyleDeclaration.prototype) {

@@ -737,9 +737,12 @@ enum LinoBrowserScripts {
         function collectScrolledContainers() {
             const root = document.scrollingElement || document.documentElement || document.body;
             const items = [];
+            const seen = new Set();
             let visited = 0;
 
             function record(el, isRoot) {
+                if (!el || seen.has(el)) return;
+                seen.add(el);
                 const top = el.scrollTop;
                 const left = el.scrollLeft;
                 if (Math.abs(top) <= MIN_OFFSET && Math.abs(left) <= MIN_OFFSET) return;
@@ -757,23 +760,74 @@ enum LinoBrowserScripts {
                 record(root, true);
             }
 
-            function scanRoot(nodeRoot, depth) {
-                if (!nodeRoot || depth > MAX_SHADOW_DEPTH || visited >= MAX_NODES) return;
+            function recordAncestors(el) {
+                let cur = el;
+                let hops = 0;
+                while (cur && hops < 64) {
+                    hops += 1;
+                    if (cur.nodeType === 1 && cur !== root && !SKIP_TAGS.has(cur.tagName)) {
+                        record(cur, false);
+                    }
+                    if (cur.parentElement) {
+                        cur = cur.parentElement;
+                    } else {
+                        const r = cur.getRootNode && cur.getRootNode();
+                        cur = (r && r.host) ? r.host : null;
+                    }
+                }
+            }
+
+            function probePointInRoot(docOrShadow, x, y, depth) {
+                if (!docOrShadow || depth > MAX_SHADOW_DEPTH || typeof docOrShadow.elementsFromPoint !== 'function') return;
+                let stack;
+                try { stack = docOrShadow.elementsFromPoint(x, y); } catch (_) { return; }
+                if (!stack || !stack.length) return;
+                for (let i = 0; i < stack.length; i++) {
+                    const el = stack[i];
+                    if (el && el.shadowRoot) {
+                        probePointInRoot(el.shadowRoot, x, y, depth + 1);
+                    }
+                    recordAncestors(el);
+                }
+            }
+
+            function scanRoot(nodeRoot, depth, nodeCap, deadlineMs) {
+                if (!nodeRoot || depth > MAX_SHADOW_DEPTH || visited >= nodeCap) return;
                 const list = nodeRoot.getElementsByTagName
                     ? nodeRoot.getElementsByTagName('*')
                     : nodeRoot.querySelectorAll('*');
-                for (let i = 0; i < list.length && visited < MAX_NODES; i++) {
+                for (let i = 0; i < list.length && visited < nodeCap; i++) {
+                    if (deadlineMs > 0 && (visited & 127) === 127 && performance.now() >= deadlineMs) return;
                     visited += 1;
                     const el = list[i];
                     if (el.shadowRoot) {
-                        scanRoot(el.shadowRoot, depth + 1);
+                        scanRoot(el.shadowRoot, depth + 1, nodeCap, deadlineMs);
                     }
                     if (el === root || SKIP_TAGS.has(el.tagName)) continue;
                     record(el, false);
                 }
             }
 
-            scanRoot(document, 0);
+            const allDocEls = document.getElementsByTagName('*');
+            if (allDocEls.length <= 2000) {
+                scanRoot(document, 0, MAX_NODES, 0);
+            } else {
+                // Large DOM fast path (e.g. long ChatGPT/Gemini threads): hit-test a viewport grid
+                // to capture visible inner & shadow-DOM scrollers in O(depth) without touching 50k nodes,
+                // followed by a tightly time-budgeted shallow fallback scan.
+                const vw = window.innerWidth || 0;
+                const vh = window.innerHeight || 0;
+                if (vw > 0 && vh > 0) {
+                    const xs = [0.12, 0.5, 0.88];
+                    const ys = [0.2, 0.5, 0.8];
+                    for (let yi = 0; yi < ys.length; yi++) {
+                        for (let xi = 0; xi < xs.length; xi++) {
+                            probePointInRoot(document, Math.floor(vw * xs[xi]), Math.floor(vh * ys[yi]), 0);
+                        }
+                    }
+                }
+                scanRoot(document, 0, 1500, performance.now() + 6);
+            }
 
             if (items.length > MAX_CONTAINERS) {
                 items.sort((a, b) => {

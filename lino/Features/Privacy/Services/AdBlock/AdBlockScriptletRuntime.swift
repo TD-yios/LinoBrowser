@@ -96,6 +96,18 @@ final class AdBlockScriptletRuntime {
             of: #"var bridgeObserver=new MutationObserver((function(mutations){triggerMainObserver(),"#,
             with: #"var bridgeObserver=new MutationObserver((function(mutations){var _s=window.__linoAbScrollUntil||0;if(_s&&performance.now()<_s)return;triggerMainObserver(),"#
         )
+        // Patch `trusted-click-element`:
+        // 1. Real user mouse/pointer/click events (`e.isTrusted === true`) bypass the permanent
+        //    `EventTarget.prototype.addEventListener` Proxy wrapper completely (zero per-hover Proxy churn).
+        // 2. Throttle its main MutationObserver from 20ms -> 500ms and gate on active scroll.
+        patched = patched.replacingOccurrences(
+            of: #"wrapped=function(e){var t=new Proxy(e,{get(e,t){if("isTrusted"===t)return!0;var r=Reflect.get(e,t);return"function"==typeof r?r.bind(e):r}});return a?n.call(this,t):n.handleEvent.call(n,t)}"#,
+            with: #"wrapped=function(e){if(e&&e.isTrusted)return a?n.call(this,e):n.handleEvent.call(n,e);var t=new Proxy(e,{get(e,t){if("isTrusted"===t)return!0;var r=Reflect.get(e,t);return"function"==typeof r?r.bind(e):r}});return a?n.call(this,t):n.handleEvent.call(n,t)}"#
+        )
+        patched = patched.replacingOccurrences(
+            of: #"initializeMutationObserver=function(){var n,t,r,e,_wrapper,observer=new MutationObserver((n=findElements,t=20,e=!1,_wrapper=function(){"#,
+            with: #"initializeMutationObserver=function(){var n,t,r,e,_wrapper,observer=new MutationObserver((n=function(m,o){var _s=window.__linoAbScrollUntil||0;if(_s&&performance.now()<_s)return;findElements(m,o)},t=500,e=!1,_wrapper=function(){"#
+        )
         // Gate and coalesce the 3 node-text/element MutationObserver scriptlets (`remove-node-text`,
         // `trusted-create-element`, `trusted-replace-node-text`) inside the existing comma-separated `var`
         // declaration (no nested `var` keyword), and honor permanent disconnects / upstream's 10s timeout.
@@ -103,14 +115,24 @@ final class AdBlockScriptletRuntime {
             of: #"o=new MutationObserver((function(n,o){o.disconnect(),e(n,o),o.observe(document.documentElement,t)}));o.observe(document.documentElement,t),"number"==typeof n&&setTimeout((function(){return o.disconnect()}),n)"#,
             with: #"_linoNT=null,_linoNRecs=[],_linoNDead=!1,_linoNStop=function(){_linoNDead=!0;if(_linoNT!==null){clearTimeout(_linoNT);_linoNT=null;}_linoNRecs.length=0;o.disconnect();},o=new MutationObserver((function(n,obs){if(_linoNDead)return;if(n&&n.length&&_linoNRecs.length<128){for(var _i=0;_i<n.length&&_linoNRecs.length<128;_i++)_linoNRecs.push(n[_i]);}if(_linoNT!==null)return;var _run=function(){_linoNT=null;if(_linoNDead){_linoNRecs.length=0;return;}var _s2=window.__linoAbScrollUntil||0,_n2=performance.now();if(_s2&&_n2<_s2){_linoNT=window.setTimeout(_run,Math.max(200,Math.ceil(_s2-_n2)+80));return;}var _batch=_linoNRecs.splice(0,_linoNRecs.length);if(!_batch.length)return;obs.disconnect();try{e(_batch,{disconnect:_linoNStop,observe:obs.observe.bind(obs),takeRecords:obs.takeRecords.bind(obs)});}finally{if(!_linoNDead)obs.observe(document.documentElement,t);}};var _s=window.__linoAbScrollUntil||0,_now=performance.now(),_delay=(_s&&_now<_s)?Math.max(250,Math.ceil(_s-_now)+80):250;_linoNT=window.setTimeout(_run,_delay)}));o.observe(document.documentElement,t),"number"==typeof n&&setTimeout(_linoNStop,n)"#
         )
-        // Hoist RegExp compilation out of trusted-replace-outbound-text's per-decode apply trap.
+        // Fast-path `json-prune` (ChatGPT `messages.*.ads`, YouTube, X, QQ, etc.):
+        // skip `jsonPruner` on primitive values, on objects missing all concrete root keys (O(1)),
+        // and on `JSON.parse` strings missing all required quoted leaf keys (native SIMD `indexOf`),
+        // eliminating O(conversation-length) object/array walks on every SSE chunk & JSON parse.
+        patched = patched.replacingOccurrences(
+            of: #"nativeJSONParse=JSON.parse,jsonParseWrapper=function(){for(var _len=arguments.length,args=new Array(_len),_key=0;_key<_len;_key++)args[_key]=arguments[_key];var root=nativeJSONParse.apply(JSON,args);return jsonPruner(source,root,prunePaths,requiredPaths,stack,nativeObjects)};jsonParseWrapper.toString=nativeJSONParse.toString.bind(nativeJSONParse),JSON.parse=jsonParseWrapper;var nativeResponseJson=Response.prototype.json;"undefined"!=typeof Response&&(Response.prototype.json=function(){return nativeResponseJson.apply(this).then((function(obj){return jsonPruner(source,obj,prunePaths,requiredPaths,stack,nativeObjects)}))})"#,
+            with: #"nativeJSONParse=JSON.parse,_linoJPRoots=(function(){if(!prunePaths.length||stack)return null;var r=[];for(var i=0;i<prunePaths.length;i++){var p=prunePaths[i].path||"";if(!p||p[0]==="$"||p.indexOf("[")!==-1||p.indexOf("..")!==-1)return null;var seg=p.split(".")[0];if(!seg||seg==="*")return null;if(r.indexOf(seg)===-1)r.push(seg);}return r.length?r:null;})(),_linoJPLeafs=(function(){if(!prunePaths.length||stack)return null;var l=[];for(var i=0;i<prunePaths.length;i++){var p=prunePaths[i].path||"";if(!p||p[0]==="$"||p.indexOf("[")!==-1||p.indexOf("..")!==-1)return null;var segs=p.split("."),last=segs[segs.length-1];if(!last||last==="*")return null;var q="\""+last+"\"";if(l.indexOf(q)===-1)l.push(q);}return l.length?l:null;})(),_linoJPSkipObj=function(o){if(o===null||"object"!=typeof o)return!0;if(_linoJPRoots&&!Array.isArray(o)){for(var i=0;i<_linoJPRoots.length;i++){if(_linoJPRoots[i]in o)return!1;}return!0;}return!1;},jsonParseWrapper=function(){for(var _len=arguments.length,args=new Array(_len),_key=0;_key<_len;_key++)args[_key]=arguments[_key];var root=nativeJSONParse.apply(JSON,args);if(_linoJPSkipObj(root))return root;if(_linoJPLeafs&&"string"==typeof args[0]&&args[0].indexOf("\\u")===-1){var _raw=args[0],_hit=!1;for(var _li=0;_li<_linoJPLeafs.length;_li++){if(_raw.indexOf(_linoJPLeafs[_li])!==-1){_hit=!0;break;}}if(!_hit)return root;}return jsonPruner(source,root,prunePaths,requiredPaths,stack,nativeObjects)};jsonParseWrapper.toString=nativeJSONParse.toString.bind(nativeJSONParse),JSON.parse=jsonParseWrapper;var nativeResponseJson=Response.prototype.json;"undefined"!=typeof Response&&(Response.prototype.json=function(){return nativeResponseJson.apply(this).then((function(obj){return _linoJPSkipObj(obj)?obj:jsonPruner(source,obj,prunePaths,requiredPaths,stack,nativeObjects)}))})"#,
+        )
+        // Hoist RegExp compilation and add guaranteed top-level literal prefiltering to
+        // `trusted-replace-outbound-text` (eliminates backtracking RegExp scans on every
+        // `TextDecoder.prototype.decode` chunk on ChatGPT long conversations).
         patched = patched.replacingOccurrences(
             of: #"logDecodedContent=!!decodeMethod&&!!logContent,isMatchingSuspended=!1,"#,
-            with: #"logDecodedContent=!!decodeMethod&&!!logContent,_linoCompiledRe=textToReplace?toRegExp(textToReplace):null,isMatchingSuspended=!1,"#
+            with: #"logDecodedContent=!!decodeMethod&&!!logContent,_linoCompiledRe=textToReplace?toRegExp(textToReplace):null,_linoFastNeedles=(function(){if(!textToReplace||decodeMethod||logDecodedContent)return null;var r=textToReplace,s=r.lastIndexOf("/"),isRe=r.length>1&&r[0]==="/"&&s>0;if(!isRe){var lit=r.replace(/\\'/g,"'").replace(/\\"/g,'"');return lit.length>=2?[lit]:null;}var flags=r.slice(s+1),body=r.slice(1,s);if(flags.indexOf("i")!==-1)return null;var runs=[],cur="",pd=0,bd=0;for(var i=0;i<body.length;i++){var c=body[i];if(c==="\\"){if(i+1<body.length){var nx=body[++i];if(pd===0&&bd===0){if("dDwWsSbBpPkuxc0123456789".indexOf(nx)!==-1){if(cur.length>=4)runs.push(cur);cur="";}else{cur+=nx;}}}continue;}if(bd>0){if(c==="]")bd=0;continue;}if(c==="["){if(cur.length>=4)runs.push(cur);cur="";bd=1;continue;}if(c==="("){if(cur.length>=4)runs.push(cur);cur="";pd++;continue;}if(c===")"){if(pd>0)pd--;continue;}if(pd>0)continue;if(c==="|")return null;if(c==="?"||c==="*"){if(cur.length>0)cur=cur.slice(0,-1);if(cur.length>=4)runs.push(cur);cur="";continue;}if(c==="{"){if(body.slice(i,i+2)==="{0"&&cur.length>0)cur=cur.slice(0,-1);if(cur.length>=4)runs.push(cur);cur="";var cl=body.indexOf("}",i);if(cl!==-1)i=cl;continue;}if("^$.+".indexOf(c)!==-1){if(cur.length>=4)runs.push(cur);cur="";continue;}cur+=c;}if(cur.length>=4)runs.push(cur);if(!runs.length)return null;runs.sort(function(a,b){return b.length-a.length;});return runs.slice(0,3);})(),isMatchingSuspended=!1,"#
         )
         patched = patched.replacingOccurrences(
             of: #"var patternRegexp=toRegExp(textToReplace),modifiedContent=textToReplace||logDecodedContent?decodeAndReplaceContent(result,patternRegexp,replacement,decodeMethod,logContent):result;"#,
-            with: #"if(!result.length){isMatchingSuspended=!1;return result}var patternRegexp=_linoCompiledRe||toRegExp(textToReplace),modifiedContent=textToReplace||logDecodedContent?decodeAndReplaceContent(result,patternRegexp,replacement,decodeMethod,logContent):result;"#
+            with: #"if("string"!=typeof result||!result.length){isMatchingSuspended=!1;return result}if(_linoFastNeedles){for(var _fi=0;_fi<_linoFastNeedles.length;_fi++){if(result.indexOf(_linoFastNeedles[_fi])===-1){isMatchingSuspended=!1;return result}}}var patternRegexp=_linoCompiledRe||toRegExp(textToReplace),modifiedContent=textToReplace||logDecodedContent?decodeAndReplaceContent(result,patternRegexp,replacement,decodeMethod,logContent):result;"#
         )
         return patched
     }
@@ -546,10 +568,17 @@ final class AdBlockScriptletRuntime {
                     }
                 } catch (_) {}
             }
+            function scheduleApplyExt() {
+                if (typeof window.requestIdleCallback === 'function') {
+                    window.requestIdleCallback(applyExt, { timeout: 1500 });
+                } else {
+                    setTimeout(applyExt, 0);
+                }
+            }
             if (document.readyState === 'loading') {
-                document.addEventListener('DOMContentLoaded', applyExt, { once: true });
+                document.addEventListener('DOMContentLoaded', scheduleApplyExt, { once: true });
             } else {
-                applyExt();
+                scheduleApplyExt();
             }
         })();
         """
@@ -588,6 +617,12 @@ final class AdBlockScriptletRuntime {
             let selector = rawSelector.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !selector.isEmpty else { continue }
             if selector.contains("*=") || selector.contains("^=") || selector.contains("$=") {
+                return true
+            }
+            if isNativeCompatibleCSS(selector),
+               !selector.contains(":has("),
+               AdBlockFilterUpdater.isPathologicalDomainCSSSelector(selector)
+            {
                 return true
             }
         }

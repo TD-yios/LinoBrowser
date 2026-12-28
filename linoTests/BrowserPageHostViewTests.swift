@@ -1929,6 +1929,89 @@ struct BrowserPageHostViewTests {
         #expect(afterNav == 0)
     }
 
+    @Test func scrollGuardFastPathRestoresLargeChatDOMWithoutFullTreeWalk() async throws {
+        let host = makeHost()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: LinoBrowserScripts.userScripts(),
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+
+        let webView = try #require(page.contentView as? WKWebView)
+        host.host(page: page)
+
+        // > 2,000 elements triggers the viewport hit-test fast path (long ChatGPT/Gemini sessions).
+        let html = """
+        <!doctype html>
+        <html>
+        <head><style>
+          html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
+          #chat { width: 100vw; height: 100vh; overflow-y: auto; }
+          .turn { padding: 12px; border-bottom: 1px solid #ddd; }
+        </style></head>
+        <body>
+          <div id="chat"></div>
+          <script>
+            const chat = document.getElementById('chat');
+            const frag = document.createDocumentFragment();
+            for (let i = 0; i < 600; i++) {
+              const turn = document.createElement('div');
+              turn.className = 'turn';
+              turn.innerHTML = '<div class="m"><span>Turn ' + i + '</span><p>Line A</p><p>Line B</p><pre><code>let x = ' + i + ';</code></pre></div>';
+              frag.appendChild(turn);
+            }
+            chat.appendChild(frag);
+            window.__bigReady = document.getElementsByTagName('*').length > 2500;
+          </script>
+        </body>
+        </html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://chatgpt.com/c/long-session"))
+
+        var ready = false
+        for _ in 0..<80 {
+            let ok = (try? await webView.evaluateJavaScript("window.__bigReady === true && !!window.__linoScrollGuard") as? Bool) ?? false
+            if ok { ready = true; break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try #require(ready)
+
+        _ = try await webView.evaluateJavaScript("document.getElementById('chat').scrollTo({ top: 9600, behavior: 'instant' });")
+        try await Task.sleep(nanoseconds: 40_000_000)
+
+        let captureMs = (try? await webView.evaluateJavaScript("""
+            (function() {
+                const t0 = performance.now();
+                window.__linoScrollGuard.capture();
+                return performance.now() - t0;
+            })()
+        """) as? Double) ?? 999
+        #expect(captureMs < 40.0)
+
+        // Simulate collapse on hide and verify restore works via fast-path capture.
+        _ = try await webView.evaluateJavaScript("""
+            document.getElementById('chat').scrollTo({ top: 0, behavior: 'instant' });
+            window.__linoScrollGuard.restore(true);
+        """)
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        let restoredTop = (try? await webView.evaluateJavaScript("Math.round(document.getElementById('chat').scrollTop)") as? Int) ?? 0
+        #expect(abs(restoredTop - 9600) <= 5)
+    }
+
     private func makeHost() -> BrowserPageHostView {
         BrowserPageHostView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
     }

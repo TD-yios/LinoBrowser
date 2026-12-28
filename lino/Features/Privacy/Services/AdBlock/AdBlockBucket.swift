@@ -126,8 +126,8 @@ struct AdBlockCategoryMask: OptionSet, Hashable, Codable {
 }
 
 struct AdBlockMetadata: Codable, Equatable {
-    /// v14: v13 + losslessly coalesce contiguous `if-domain` `block` / `ignore-previous-rules` rules.
-    static let currentCompilerVersion = 14
+    /// v15: v14 + prune unbucketed generic-tag rightmost CSS selectors and hot-prototype raw JS rules.
+    static let currentCompilerVersion = 15
 
     var compilerVersion: Int
     var lastUpdated: Date?

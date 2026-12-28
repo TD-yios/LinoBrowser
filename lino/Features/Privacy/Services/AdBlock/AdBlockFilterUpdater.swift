@@ -733,8 +733,9 @@ final class AdBlockFilterUpdater {
         let keyCompound = rightmostTopLevelCompound(trimmed)
 
         // Key selector outside parens with no #id/.class that relies on attribute substring matching
-        // (*=, ^=, $=) or structural pseudo-classes (:first-child, :last-child, :empty, :only-child)
-        // forces WebKit StyleResolver into O(N) tag-bucket scans & sibling invalidations on virtualized scroll.
+        // (*=, ^=, $=), structural pseudo-classes (:first-child, :last-child, :empty, :only-child, :nth-*),
+        // or a bare generic tag subject (e.g. `div[class]` on `*.google.com` -> `gemini.google.com`)
+        // forces WebKit StyleResolver into O(N) tag-bucket scans on every dynamic DOM/streaming update.
         let keyWithoutParens = stripParenContents(keyCompound)
         if !keyWithoutParens.contains("#"), !keyWithoutParens.contains(".") {
             if keyWithoutParens.contains("*=")
@@ -744,7 +745,12 @@ final class AdBlockFilterUpdater {
                 || keyWithoutParens.contains(":last-child")
                 || keyWithoutParens.contains(":only-child")
                 || keyWithoutParens.contains(":empty")
+                || keyWithoutParens.contains(":nth-child")
+                || keyWithoutParens.contains(":nth-of-type")
             {
+                return true
+            }
+            if isUnbucketedGenericTagSubject(keyCompound) {
                 return true
             }
         }
@@ -764,8 +770,9 @@ final class AdBlockFilterUpdater {
         return result
     }
 
-    /// True when `subject` (the compound before `:has(`) has no `#id`, no `.class`, and no discriminating
-    /// attribute like `[data-testid="..."]` or `[role="..."]` — leaving WebKit to bucket it on a hot tag (`div`, `li`, etc.).
+    /// True when `subject` (rightmost compound selector) has no `#id`, no `.class`, and no discriminating
+    /// attribute like `[data-testid="..."]`, `[aria-label="Ad"]`, or `[role="..."]` — leaving WebKit to
+    /// bucket it on a hot generic tag (`div`, `span`, `a`, `img`, `tbody`, etc.) across the entire DOM.
     private static func isUnbucketedGenericTagSubject(_ subject: String) -> Bool {
         let flat = stripParenContents(subject)
         if flat.contains("#") || flat.contains(".") {
@@ -774,18 +781,26 @@ final class AdBlockFilterUpdater {
         // Extract leading tag name (before '[' or ':').
         let tagEnd = flat.firstIndex(where: { $0 == "[" || $0 == ":" }) ?? flat.endIndex
         let tag = String(flat[..<tagEnd]).lowercased()
-        let genericTags: Set<String> = ["", "*", "div", "span", "section", "article", "li", "ul", "p", "a", "body"]
+        let genericTags: Set<String> = [
+            "", "*", "div", "span", "section", "article", "li", "ul", "ol",
+            "p", "a", "img", "body", "tbody", "tr", "td"
+        ]
         guard genericTags.contains(tag) else { return false }
 
-        // If any bracket attribute is NOT a generic styling/layout attr (class/style/dir/aria-label), treat as bucketed.
+        // If any bracket attribute is a discriminating value matcher (e.g. `[data-testid="..."]`,
+        // `[aria-label="Ad"]`, `[role="dialog"]`), keep the selector; bare existence checks like
+        // `[class]`/`[id]`/`[style]` or generic layout attrs (`class`, `style`, `dir`, `target`, `rel`)
+        // do not narrow WebKit's tag bucket.
         var idx = tagEnd
         while idx < flat.endIndex {
             if flat[idx] == "[" {
                 guard let close = flat[idx...].firstIndex(of: "]") else { return true }
                 let attrInner = flat[flat.index(after: idx)..<close].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let hasValue = attrInner.contains("=")
                 let attrNameEnd = attrInner.firstIndex(where: { $0 == "=" || $0 == "^" || $0 == "*" || $0 == "$" || $0 == "~" || $0 == "|" || $0.isWhitespace }) ?? attrInner.endIndex
                 let attrName = String(attrInner[..<attrNameEnd])
-                if attrName != "class" && attrName != "style" && attrName != "dir" && attrName != "aria-label" {
+                let genericAttrs: Set<String> = ["class", "style", "id", "dir", "lang", "target", "rel"]
+                if !genericAttrs.contains(attrName), (hasValue || attrName.hasPrefix("data-")) {
                     return false
                 }
                 idx = flat.index(after: close)
@@ -900,6 +915,14 @@ final class AdBlockFilterUpdater {
         "Node.prototype.insertBefore"
     ]
 
+    private static let hotRawJSPrototypeTargets: [String] = [
+        "EventTarget.prototype.addEventListener",
+        "Element.prototype.innerHTML",
+        "Element.prototype.setAttribute",
+        "Function.prototype.toString",
+        "CanvasRenderingContext2D.prototype.fillText"
+    ]
+
     /// True for domain-scoped `#%#` scriptlet or raw JS rules that wrap ultra-hot JS engine,
     /// DOM tree, or animation-frame primitives in Proxies (e.g. ChatGPT's `WeakMap.prototype.set`
     /// and `Element.prototype.replaceChildren` hooks, which tank scroll FPS and break animations).
@@ -911,6 +934,16 @@ final class AdBlockFilterUpdater {
         }
         for target in hotPrototypeTargets where payload.contains(target) {
             return true
+        }
+        if !payload.hasPrefix("//scriptlet(") {
+            for target in hotRawJSPrototypeTargets where payload.contains(target) {
+                return true
+            }
+            if payload.contains("Element.prototype")
+                && (payload.contains("\"innerHTML\"") || payload.contains("'innerHTML'"))
+            {
+                return true
+            }
         }
         return false
     }
