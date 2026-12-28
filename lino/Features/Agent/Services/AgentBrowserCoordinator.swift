@@ -373,6 +373,7 @@ final class AgentBrowserCoordinator {
             guard let page = store.ensurePageReady(for: tab, tabManager: tabManager) else {
                 throw AgentError(code: .executionFailed, message: "Page unavailable.")
             }
+            tab.agentViewportSize = CGSize(width: w, height: h)
             let resized = page.setAgentViewportSize(CGSize(width: w, height: h))
             if !resized {
                 return [

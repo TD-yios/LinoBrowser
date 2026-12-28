@@ -110,6 +110,7 @@ class Tab: ObservableObject, Identifiable {
     @Transient var isPrivate: Bool = false
     @Transient var isAgentControlled: Bool = false
     @Transient var isAgentLiteMode: Bool = false
+    @Transient var agentViewportSize: CGSize?
     @Transient private var headerColorWorkItem: DispatchWorkItem?
     @Transient private var lastFaviconDomain: String?
     @Transient private var lastRequestedFaviconURL: URL?

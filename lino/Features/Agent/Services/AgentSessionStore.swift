@@ -491,7 +491,7 @@ final class AgentSessionStore {
             initialLiteMode: tab.isAgentLiteMode
         )
         tab.browserPage?.ensureAgentRuntimeInstalled()
-        tab.browserPage?.ensureOffscreenViewportIfNeeded()
+        tab.browserPage?.ensureOffscreenViewportIfNeeded(size: tab.agentViewportSize ?? CGSize(width: 1280, height: 800))
         return tab.browserPage
     }
 

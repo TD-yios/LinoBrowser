@@ -969,4 +969,57 @@ struct AgentInterfaceTests {
         #expect(!fm.fileExists(atPath: cursorRoot.appendingPathComponent("llino-browser").path))
         #expect(!fm.fileExists(atPath: cursorRoot.appendingPathComponent("vellum-browser").path))
     }
+
+    @Test @MainActor func waitForNavigationFinishWaitsAcrossBackToBackFileLoadsAndEncodesPNG() async throws {
+        BrowserEngine.shared.initializeIfNeeded()
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: [],
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lino-nav-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let f1 = dir.appendingPathComponent("p1.html")
+        let f2 = dir.appendingPathComponent("p2.html")
+        try "<!doctype html><html><body><p id='m'>page-one</p></body></html>".write(to: f1, atomically: true, encoding: .utf8)
+        try "<!doctype html><html><body><p id='m'>page-two</p></body></html>".write(to: f2, atomically: true, encoding: .utf8)
+
+        page.ensureOffscreenViewportIfNeeded(size: CGSize(width: 1280, height: 720))
+        // Reproduces tab.open("about:blank") immediately followed by nav.goto(target)
+        page.load(URLRequest(url: URL(string: "about:blank")!))
+        page.load(URLRequest(url: f1))
+        _ = try await page.waitForNavigationReady(until: .load, timeoutMs: 5000, throwOnTimeout: true)
+        let t1 = try await page.callPageJavaScript("return document.getElementById('m').textContent;") as? String
+        #expect(t1 == "page-one")
+
+        // Immediately issue second navigation before WKWebView flips isLoading synchronously
+        page.load(URLRequest(url: f2))
+        _ = try await page.waitForNavigationReady(until: .load, timeoutMs: 5000, throwOnTimeout: true)
+        let t2 = try await page.callPageJavaScript("return document.getElementById('m').textContent;") as? String
+        #expect(t2 == "page-two")
+
+        // Verify CGImage encoding for both PNG and JPEG
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 16,
+            pixelsHigh: 12,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        let cg = try #require(rep.cgImage)
+        let png = try AgentObservationService.encodeCGImage(cg, asPNG: true)
+        let jpg = try AgentObservationService.encodeCGImage(cg, asPNG: false)
+        #expect(png.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]))
+        #expect(jpg.prefix(3) == Data([0xFF, 0xD8, 0xFF]))
+    }
 }

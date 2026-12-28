@@ -427,13 +427,15 @@ final class AgentActionService {
                 session.setActiveFrame("main", for: tab.id)
                 AgentActivityTracker.shared.beginOperation(for: tab.id, status: "Navigating…", agentLabel: session.displayLabel)
                 defer { AgentActivityTracker.shared.endOperation(for: tab.id) }
-                tabManager.enforceLiveWebViewBudget()
+                if createdFreshTab || tab.browserPage == nil {
+                    tabManager.enforceLiveWebViewBudget()
+                }
 
                 guard let page = store.ensurePageReady(for: tab, tabManager: tabManager) else {
                     throw AgentError(code: .executionFailed, message: "Failed to initialize page.")
                 }
                 page.ensureAgentRuntimeInstalled()
-                page.ensureOffscreenViewportIfNeeded()
+                page.ensureOffscreenViewportIfNeeded(size: tab.agentViewportSize ?? CGSize(width: 1280, height: 800))
 
                 if !createdFreshTab {
                     if (params["lite"] as? Bool) == false, tab.isAgentLiteMode {
@@ -745,7 +747,7 @@ final class AgentActionService {
 
             let resolvedFrame = (params["frame"] as? String) ?? session.activeFrameID(for: tab.id)
             let raw = try await evaluatePageScript(on: page, expression: expression, frameID: resolvedFrame)
-            let maxChars = max(64, min((params["max_chars"] as? Int) ?? 5000, 32_000))
+            let maxChars = max(64, min((params["max_chars"] as? Int) ?? 5000, 1_000_000))
             return ["text": formatEvalResult(raw, maxChars: maxChars), "frame": resolvedFrame]
         }
     }

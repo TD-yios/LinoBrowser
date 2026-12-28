@@ -444,6 +444,7 @@ func main() {
         if bools.contains("annotate") { params["annotate"] = true }
         if bools.contains("full-page") { params["full_page"] = true }
         if let mw = flags["max-width"], let mwInt = Int(mw) { params["max_width"] = mwInt }
+        if let fmt = flags["format"] { params["format"] = fmt }
 
     case "find":
         guard pos.count >= 2 else {

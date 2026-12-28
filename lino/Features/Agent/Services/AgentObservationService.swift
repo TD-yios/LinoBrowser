@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 @MainActor
 final class AgentObservationService {
@@ -328,7 +330,8 @@ final class AgentObservationService {
             let annotate = (params["annotate"] as? Bool) ?? false
             let fullPage = (params["full_page"] as? Bool) ?? false
             let scope = (params["scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let maxWidth = max(320, min((params["max_width"] as? Int) ?? 1024, 2400))
+            let usePNG = ((params["format"] as? String)?.lowercased() == "png")
+            let maxWidth = max(320, min((params["max_width"] as? Int) ?? 1024, 3840))
             let validatedOutURL: URL? = try (params["out"] as? String).flatMap { raw in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? nil : try AgentFilePathPolicy.validateOutputURL(trimmed)
@@ -368,9 +371,9 @@ final class AgentObservationService {
             let data: Data
             do {
                 if fullPage, captureRect == nil {
-                    data = try await captureFullPageStitchedJPEG(page: page, maxWidth: CGFloat(maxWidth))
+                    data = try await captureFullPageStitched(page: page, maxWidth: CGFloat(maxWidth), asPNG: usePNG)
                 } else {
-                    data = try await captureCompressedJPEG(page: page, maxWidth: CGFloat(maxWidth), rect: captureRect)
+                    data = try await captureEncodedScreenshot(page: page, maxWidth: CGFloat(maxWidth), rect: captureRect, asPNG: usePNG)
                 }
             } catch {
                 if annotate {
@@ -399,12 +402,14 @@ final class AgentObservationService {
                 ]
             }
 
+            let mime = usePNG ? "image/png" : "image/jpeg"
+            let label = usePNG ? "PNG" : "JPEG"
             return [
-                "mime": "image/jpeg",
+                "mime": mime,
                 "base64": data.base64EncodedString(),
                 "bytes": data.count,
                 "annotated": annotatedCount,
-                "text": "Captured JPEG screenshot (\(data.count) bytes, maxWidth=\(maxWidth)\(noteStr))"
+                "text": "Captured \(label) screenshot (\(data.count) bytes, maxWidth=\(maxWidth)\(noteStr))"
             ]
         }
     }
@@ -682,9 +687,13 @@ final class AgentObservationService {
         }
     }
 
+    func captureFullPageStitchedJPEG(page: BrowserPage, maxWidth: CGFloat) async throws -> Data {
+        try await captureFullPageStitched(page: page, maxWidth: maxWidth, asPNG: false)
+    }
+
     /// True full-page screenshot via scroll-and-stitch (works cleanly for both offscreen and onscreen WKWebViews
     /// without resizing live user windows). Clamped to max 6000px height / 8 tiles, restoring scrollY afterwards.
-    func captureFullPageStitchedJPEG(page: BrowserPage, maxWidth: CGFloat) async throws -> Data {
+    func captureFullPageStitched(page: BrowserPage, maxWidth: CGFloat, asPNG: Bool = false) async throws -> Data {
         let metrics = (try? await callWithRuntime(
             on: page,
             body: "return window.__linoAgent.getScrollMetrics();",
@@ -695,10 +704,10 @@ final class AgentObservationService {
         let scrollHeight = max(vh, min((metrics["scrollHeight"] as? NSNumber)?.intValue ?? vh, 6000))
 
         if scrollHeight <= vh + 4 {
-            return try await captureCompressedJPEG(page: page, maxWidth: maxWidth, rect: nil)
+            return try await captureEncodedScreenshot(page: page, maxWidth: maxWidth, rect: nil, asPNG: asPNG)
         }
 
-        var tiles: [(image: NSImage, cropTopPx: CGFloat, drawHeightPx: CGFloat)] = []
+        var tiles: [(image: NSImage, pixelSize: CGSize, cropTopPt: CGFloat, drawHeightPt: CGFloat, drawHeightPx: CGFloat)] = []
         var offsetY = 0
         let maxTiles = 8
         var tileCount = 0
@@ -723,25 +732,30 @@ final class AgentObservationService {
             ) as? NSNumber)?.intValue ?? offsetY
             try? await Task.sleep(for: .milliseconds(30))
 
-            let tileImg = try await captureRawNSImage(page: page, maxWidth: maxWidth, rect: nil)
-            let scaleY = tileImg.size.height / CGFloat(vh)
+            let tileImg = try await captureRawNSImage(page: page, maxWidthPixels: maxWidth, rect: nil)
+            let pxSize = tileImg.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                .map { CGSize(width: $0.width, height: $0.height) } ?? tileImg.size
+            let scalePtY = tileImg.size.height / CGFloat(vh)
+            let scalePxY = pxSize.height / CGFloat(vh)
             let overlapDoc = max(0, offsetY - actualY)
             let remainingDoc = min(vh - overlapDoc, scrollHeight - offsetY)
             if remainingDoc <= 0 { break }
             tiles.append((
                 image: tileImg,
-                cropTopPx: CGFloat(overlapDoc) * scaleY,
-                drawHeightPx: CGFloat(remainingDoc) * scaleY
+                pixelSize: pxSize,
+                cropTopPt: CGFloat(overlapDoc) * scalePtY,
+                drawHeightPt: CGFloat(remainingDoc) * scalePtY,
+                drawHeightPx: CGFloat(remainingDoc) * scalePxY
             ))
             offsetY += remainingDoc
             tileCount += 1
         }
 
         guard let first = tiles.first else {
-            return try await captureCompressedJPEG(page: page, maxWidth: maxWidth, rect: nil)
+            return try await captureEncodedScreenshot(page: page, maxWidth: maxWidth, rect: nil, asPNG: asPNG)
         }
 
-        let totalWidth = first.image.size.width
+        let totalWidth = first.pixelSize.width
         let totalHeight = tiles.reduce(CGFloat(0)) { $0 + $1.drawHeightPx }
         guard totalWidth >= 1, totalHeight >= 1,
               let rep = NSBitmapImageRep(
@@ -757,7 +771,7 @@ final class AgentObservationService {
                   bitsPerPixel: 0
               )
         else {
-            return try await captureCompressedJPEG(page: page, maxWidth: maxWidth, rect: nil)
+            return try await captureEncodedScreenshot(page: page, maxWidth: maxWidth, rect: nil, asPNG: asPNG)
         }
 
         NSGraphicsContext.saveGraphicsState()
@@ -766,30 +780,38 @@ final class AgentObservationService {
             // AppKit bitmap coordinates have y=0 at bottom; place tile 0 at top
             var cursorTop = totalHeight
             for tile in tiles {
-                let drawH = tile.drawHeightPx
-                cursorTop -= drawH
-                let imgH = tile.image.size.height
-                let srcY = max(0, imgH - tile.cropTopPx - drawH)
-                let srcRect = NSRect(x: 0, y: srcY, width: tile.image.size.width, height: drawH)
-                let dstRect = NSRect(x: 0, y: cursorTop, width: totalWidth, height: drawH)
+                let drawPxH = tile.drawHeightPx
+                cursorTop -= drawPxH
+                let imgPtH = tile.image.size.height
+                let srcY = max(0, imgPtH - tile.cropTopPt - tile.drawHeightPt)
+                let srcRect = NSRect(x: 0, y: srcY, width: tile.image.size.width, height: tile.drawHeightPt)
+                let dstRect = NSRect(x: 0, y: cursorTop, width: totalWidth, height: drawPxH)
                 tile.image.draw(in: dstRect, from: srcRect, operation: .copy, fraction: 1.0)
             }
             ctx.flushGraphics()
         }
         NSGraphicsContext.restoreGraphicsState()
 
-        guard let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.68]) else {
+        if let cgImage = rep.cgImage {
+            return try Self.encodeCGImage(cgImage, asPNG: asPNG)
+        }
+        guard let encoded = rep.representation(
+            using: asPNG ? .png : .jpeg,
+            properties: asPNG ? [:] : [.compressionFactor: 0.68]
+        ) else {
             throw AgentError(code: .executionFailed, message: "Full-page screenshot encoding failed.")
         }
-        return jpeg
+        return encoded
     }
 
-    private func captureRawNSImage(page: BrowserPage, maxWidth: CGFloat, rect: CGRect? = nil) async throws -> NSImage {
-        try await withCheckedThrowingContinuation { continuation in
+    private func captureRawNSImage(page: BrowserPage, maxWidthPixels: CGFloat, rect: CGRect? = nil) async throws -> NSImage {
+        // WKSnapshotConfiguration.snapshotWidth is in points; divide by backing scale so maxWidth is actual pixels.
+        let pointWidth = max(1, maxWidthPixels / page.snapshotBackingScaleFactor)
+        return try await withCheckedThrowingContinuation { continuation in
             let config = BrowserSnapshotConfiguration(
                 rect: rect,
                 afterScreenUpdates: true,
-                snapshotWidth: NSNumber(value: Double(maxWidth))
+                snapshotWidth: NSNumber(value: Double(pointWidth))
             )
             page.takeSnapshot(configuration: config) { image, error in
                 if let error {
@@ -805,15 +827,37 @@ final class AgentObservationService {
         }
     }
 
-    private func captureCompressedJPEG(page: BrowserPage, maxWidth: CGFloat, rect: CGRect? = nil) async throws -> Data {
-        let image = try await captureRawNSImage(page: page, maxWidth: maxWidth, rect: rect)
+    private func captureEncodedScreenshot(page: BrowserPage, maxWidth: CGFloat, rect: CGRect? = nil, asPNG: Bool) async throws -> Data {
+        let image = try await captureRawNSImage(page: page, maxWidthPixels: maxWidth, rect: rect)
+        if let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return try Self.encodeCGImage(cgImage, asPNG: asPNG)
+        }
         guard let tiff = image.tiffRepresentation,
               let bitmap = NSBitmapImageRep(data: tiff),
-              let jpeg = bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.68])
+              let encoded = bitmap.representation(
+                  using: asPNG ? .png : .jpeg,
+                  properties: asPNG ? [:] : [.compressionFactor: 0.68]
+              )
         else {
             throw AgentError(code: .executionFailed, message: "Screenshot encoding failed.")
         }
-        return jpeg
+        return encoded
+    }
+
+    nonisolated static func encodeCGImage(_ cgImage: CGImage, asPNG: Bool) throws -> Data {
+        let data = NSMutableData()
+        let uti = (asPNG ? UTType.png : UTType.jpeg).identifier as CFString
+        guard let dest = CGImageDestinationCreateWithData(data, uti, 1, nil) else {
+            throw AgentError(code: .executionFailed, message: "Screenshot encoder initialization failed.")
+        }
+        let options: CFDictionary? = asPNG
+            ? nil
+            : ([kCGImageDestinationLossyCompressionQuality: 0.68] as CFDictionary)
+        CGImageDestinationAddImage(dest, cgImage, options)
+        guard CGImageDestinationFinalize(dest) else {
+            throw AgentError(code: .executionFailed, message: "Screenshot encoding failed.")
+        }
+        return data as Data
     }
 
     private func installPageLogger(on page: BrowserPage, frameID: String?) async throws {

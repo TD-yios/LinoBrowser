@@ -413,6 +413,8 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var navigationWaiters: [UUID: (Swift.Result<URL?, Error>) -> Void] = [:]
     private var domReadyWaiters: [UUID: (Swift.Result<URL?, Error>) -> Void] = [:]
     private var isDOMReadyForCurrentNav = false
+    private var isNavigationInFlight = false
+    private weak var activeNavigation: WKNavigation?
     private var isLiteRuleListDesired = false
     private var isTornDown = false
     private(set) var freezeState: PageFreezeState = .active
@@ -2045,26 +2047,34 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             effectiveRequest.setValue(acceptLanguageHeader, forHTTPHeaderField: "Accept-Language")
         }
 
+        guard !isTornDown else { return }
+        isDOMReadyForCurrentNav = false
+        isNavigationInFlight = true
         guard isReadyForNavigation else {
+            activeNavigation = nil
             pendingLoadRequest = effectiveRequest
             pendingReload = false
             return
         }
-        guard !isTornDown else { return }
         guard freezeState == .active else {
+            activeNavigation = nil
             resumePageIfNeeded { [weak self] in
                 self?.load(effectiveRequest)
             }
             return
         }
 
-        isDOMReadyForCurrentNav = false
         backForwardNavigationToken &+= 1
         pendingBackForwardToken = nil
+        let nav: WKNavigation?
         if let url = effectiveRequest.url, url.isFileURL {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            nav = webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         } else {
-            webView.load(effectiveRequest)
+            nav = webView.load(effectiveRequest)
+        }
+        activeNavigation = nav
+        if nav == nil {
+            isNavigationInFlight = false
         }
     }
 
@@ -2078,7 +2088,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func reload() {
         beginNavigationRequest()
+        guard !isTornDown else { return }
         isDOMReadyForCurrentNav = false
+        isNavigationInFlight = true
         backForwardNavigationToken &+= 1
         pendingBackForwardToken = nil
         guard isReadyForNavigation else {
@@ -2087,7 +2099,6 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return
         }
-        guard !isTornDown else { return }
         guard freezeState == .active else {
             resumePageIfNeeded { [weak self] in
                 self?.reload()
@@ -2108,7 +2119,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             return
         }
 
-        webView.reload()
+        let nav = webView.reload()
+        activeNavigation = nav
+        if nav == nil {
+            isNavigationInFlight = false
+        }
     }
 
     func goBack() {
@@ -2135,12 +2150,12 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         let token = backForwardNavigationToken
         pendingBackForwardToken = token
 
-        let navigation = isBack ? webView.goBack() : webView.goForward()
+        var navigation = isBack ? webView.goBack() : webView.goForward()
         if navigation == nil, let targetItem, Self.isCrossOrigin(from: previousURL, to: targetItem.url) {
-            if webView.go(to: targetItem) == nil {
-                webView.load(URLRequest(url: targetItem.url))
-            }
+            navigation = webView.go(to: targetItem) ?? webView.load(URLRequest(url: targetItem.url))
         }
+        activeNavigation = navigation
+        isNavigationInFlight = (navigation != nil)
 
         invalidateWebViewDisplay()
 
@@ -2297,6 +2312,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             : (webView.bounds.height - localPoint.y)
         let zoom = max(webView.pageZoom, 0.01)
         return CGPoint(x: localPoint.x / zoom, y: yFromTop / zoom)
+    }
+
+    @MainActor
+    var snapshotBackingScaleFactor: CGFloat {
+        max(1.0, webView.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
     }
 
     @MainActor
@@ -2482,7 +2502,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if readiness == .load {
             return try await waitForNavigationFinish(timeoutMs: timeoutMs, throwOnTimeout: throwOnTimeout)
         }
-        if isDOMReadyForCurrentNav || (!isLoading && currentURL != nil && pendingLoadRequest == nil) {
+        if isDOMReadyForCurrentNav || (!isNavigationInFlight && !isLoading && currentURL != nil && pendingLoadRequest == nil) {
             return currentURL
         }
 
@@ -2512,7 +2532,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     @MainActor
     func waitForNavigationFinish(timeoutMs: Int, throwOnTimeout: Bool = false) async throws -> URL? {
-        if !isLoading, currentURL != nil, pendingLoadRequest == nil {
+        if !isNavigationInFlight, !isLoading, currentURL != nil, pendingLoadRequest == nil {
             return currentURL
         }
 
@@ -2538,6 +2558,18 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 }
             }
         }
+    }
+
+    private func finishNavigationTrackingIfCurrent(_ navigation: WKNavigation?) -> Bool {
+        guard pendingLoadRequest == nil, !pendingReload, freezeState == .active else {
+            return false
+        }
+        if let active = activeNavigation, let navigation, active !== navigation {
+            return false
+        }
+        isNavigationInFlight = false
+        activeNavigation = nil
+        return true
     }
 
     private func resolveDOMReadyWaiters(with result: Swift.Result<URL?, Error>) {
@@ -2603,6 +2635,8 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 isPrivate: profile.isPrivate
             )
         }
+        isNavigationInFlight = false
+        activeNavigation = nil
         resolveNavigationWaiters(with: .failure(CancellationError()))
         pendingLoadRequest = nil
         pendingReload = false
@@ -2735,11 +2769,14 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let pendingLoadRequest {
             self.pendingLoadRequest = nil
             isDOMReadyForCurrentNav = false
+            let nav: WKNavigation?
             if let url = pendingLoadRequest.url, url.isFileURL {
-                webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+                nav = webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
             } else {
-                webView.load(pendingLoadRequest)
+                nav = webView.load(pendingLoadRequest)
             }
+            activeNavigation = nav
+            isNavigationInFlight = (nav != nil)
             return
         }
 
@@ -3313,6 +3350,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 || navigationAction.navigationType == .linkActivated
             delegate?.browserPage(self, didDetectUserscriptURL: url, isExplicitUserAction: true)
             if isLinkOrDownload {
+                isNavigationInFlight = false
+                activeNavigation = nil
+                resolveNavigationWaiters(with: .success(webView.url))
                 decisionHandler(.cancel, preferences)
                 return
             }
@@ -3325,6 +3365,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
 
         if let url = navigationAction.request.url, Self.isExternalAppURL(url) {
+            if navigationAction.targetFrame?.isMainFrame != false {
+                isNavigationInFlight = false
+                activeNavigation = nil
+                resolveNavigationWaiters(with: .success(webView.url))
+            }
             decisionHandler(.cancel, preferences)
             DispatchQueue.main.async {
                 _ = Self.openExternalURLIfHandled(url)
@@ -3412,6 +3457,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             decisionHandler(.allow, preferences)
         case .cancel:
+            if navigationAction.targetFrame?.isMainFrame != false {
+                isNavigationInFlight = false
+                activeNavigation = nil
+                resolveNavigationWaiters(with: .success(webView.url))
+            }
             decisionHandler(.cancel, preferences)
         case .openInNewTab:
             if let url = navigationAction.request.url {
@@ -3463,10 +3513,16 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        // Ignore stale provisional callbacks from an earlier navigation (e.g. about:blank) once a newer load is active or queued.
+        if let active = activeNavigation, active !== navigation {
+            return
+        }
+        if pendingLoadRequest != nil || pendingReload {
+            return
+        }
         beginNavigationRequest()
-        // Any navigation started directly on WKWebView supersedes an older queued initial load.
-        pendingLoadRequest = nil
-        pendingReload = false
+        activeNavigation = navigation
+        isNavigationInFlight = true
         isDOMReadyForCurrentNav = false
         clearDeferredScrollUpdates()
         if !isDownloadNavigation {
@@ -3559,7 +3615,10 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        isDOMReadyForCurrentNav = true
+        let isCurrent = finishNavigationTrackingIfCurrent(navigation)
+        if isCurrent {
+            isDOMReadyForCurrentNav = true
+        }
         invalidateWebViewDisplay()
         if !isDownloadNavigation {
             lastCommittedURL = webView.url
@@ -3572,7 +3631,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             )
             originalURL = nil
         }
-        resolveNavigationWaiters(with: .success(webView.url))
+        if isCurrent {
+            resolveNavigationWaiters(with: .success(webView.url))
+        }
         if let token = pendingBackForwardToken {
             verifyBackForwardRenderedIfNeeded(token: token)
         }
@@ -3580,10 +3641,13 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let isCurrent = finishNavigationTrackingIfCurrent(navigation)
         pendingFormOrPostRedirect = false
         guard !isDownloadNavigation else {
             originalURL = nil
-            resolveNavigationWaiters(with: .success(webView.url))
+            if isCurrent {
+                resolveNavigationWaiters(with: .success(webView.url))
+            }
             return
         }
 
@@ -3596,20 +3660,27 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         )
 
         if handleCancelledNavigationError(error) {
-            resolveNavigationWaiters(with: .success(webView.url))
+            if isCurrent {
+                resolveNavigationWaiters(with: .success(webView.url))
+            }
         } else {
             lastNavigationErrorMessage = error.localizedDescription
             delegate?.browserPage(self, didFailNavigationWith: error, failingURL: webView.url)
-            resolveNavigationWaiters(with: .failure(error))
+            if isCurrent {
+                resolveNavigationWaiters(with: .failure(error))
+            }
         }
         originalURL = nil
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let isCurrent = finishNavigationTrackingIfCurrent(navigation)
         pendingFormOrPostRedirect = false
         guard !isDownloadNavigation else {
             originalURL = nil
-            resolveNavigationWaiters(with: .success(webView.url))
+            if isCurrent {
+                resolveNavigationWaiters(with: .success(webView.url))
+            }
             return
         }
 
@@ -3625,7 +3696,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         if ignored {
             originalURL = nil
-            resolveNavigationWaiters(with: .success(restoredURL))
+            if isCurrent {
+                resolveNavigationWaiters(with: .success(restoredURL))
+            }
             return
         }
 
@@ -3637,7 +3710,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         provisionalRequestURL = nil
         lastNavigationErrorMessage = error.localizedDescription
         delegate?.browserPage(self, didFailNavigationWith: error, failingURL: failingURL)
-        resolveNavigationWaiters(with: .failure(error))
+        if isCurrent {
+            resolveNavigationWaiters(with: .failure(error))
+        }
         originalURL = nil
     }
 
@@ -3688,6 +3763,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        isNavigationInFlight = false
+        activeNavigation = nil
+        resolveNavigationWaiters(with: .failure(CancellationError()))
         freezeTransitionGeneration &+= 1
         cancelFreezeWatchdog()
         freezeState = .active
