@@ -407,6 +407,12 @@ final class BrowserShellViewController: NSViewController {
             .sink { [weak self] _ in self?.syncToastOverlayVisibility() }
             .store(in: &cancellables)
 
+        AppearanceManager.shared.$lightTheme
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyBackgroundTint() }
+            .store(in: &cancellables)
+
         Publishers.CombineLatest3(
             services.mediaController.$sessions.removeDuplicates(),
             services.mediaController.$isVisible.removeDuplicates(),
@@ -993,9 +999,7 @@ final class BrowserShellViewController: NSViewController {
 
     private func applyBackgroundTint() {
         let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let tint = isDark
-            ? NSColor(srgbRed: 20.0 / 255.0, green: 20.0 / 255.0, blue: 20.0 / 255.0, alpha: 0.3)
-            : NSColor(srgbRed: 243.0 / 255.0, green: 229.0 / 255.0, blue: 214.0 / 255.0, alpha: 0.3)
+        let tint = AppearanceManager.shared.theme(for: isDark ? .dark : .light).windowTintNSColor
         backgroundTintView.layer?.backgroundColor = tint.cgColor
     }
 

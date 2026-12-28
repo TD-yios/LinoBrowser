@@ -1812,6 +1812,22 @@
         }
       }
     },
+    "Amber": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Amber"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "琥珀暖橙"
+          }
+        }
+      }
+    },
     "An unexpected error occurred while loading this page.": {
       "localizations": {
         "en": {
@@ -4417,6 +4433,22 @@
         }
       }
     },
+    "Coral": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coral"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "珊瑚红"
+          }
+        }
+      }
+    },
     "Could not recognize proxy format. Check link syntax or fill fields below.": {
       "localizations": {
         "en": {
@@ -4568,6 +4600,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "自定义绕过域名与 IP / CIDR"
+          }
+        }
+      }
+    },
+    "Custom color": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Custom color"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义颜色"
           }
         }
       }
@@ -9512,6 +9560,22 @@
         }
       }
     },
+    "Lavender": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lavender"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "薰衣草紫"
+          }
+        }
+      }
+    },
     "Left Side Tabs": {
       "localizations": {
         "en": {
@@ -11869,6 +11933,22 @@
         }
       }
     },
+    "Ocean": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ocean"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "海洋蓝"
+          }
+        }
+      }
+    },
     "OK": {
       "localizations": {
         "en": {
@@ -12921,6 +13001,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "选择主要搜索引擎，随时可通过别名快捷键唤醒任意引擎。"
+          }
+        }
+      }
+    },
+    "Pick color from screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pick color from screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从屏幕取色"
           }
         }
       }
@@ -14888,6 +14984,22 @@
         }
       }
     },
+    "Rose": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rose"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "玫瑰粉"
+          }
+        }
+      }
+    },
     "Route traffic through an Entry relay first, then exit from a Landing node (e.g. Subscription -> Residential SOCKS5).": {
       "localizations": {
         "en": {
@@ -14948,6 +15060,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在通过独立标签页租约并行运行。"
+          }
+        }
+      }
+    },
+    "Sage": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sage"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鼠尾草绿"
+          }
+        }
+      }
+    },
+    "Slate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slate"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "岩灰"
           }
         }
       }
@@ -17166,6 +17310,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "系统代理"
+          }
+        }
+      }
+    },
+    "Teal": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teal"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "青碧"
+          }
+        }
+      }
+    },
+    "Theme color": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Theme color"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主题颜色"
           }
         }
       }

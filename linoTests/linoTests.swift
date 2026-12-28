@@ -3243,4 +3243,68 @@ struct LinoTests {
         #expect(idleNormal.isWebViewReady == false)
         #expect(whitelistedTab.isWebViewReady == true)
     }
+
+    @Test func dynamicThemePresetsAndCustomColorsMaintainContrastAndIdentity() {
+        #expect(Theme.make(colorScheme: .light, preset: .default, customHex: "#FF0000") == Theme.light)
+        #expect(Theme.make(colorScheme: .dark, preset: .default, customHex: "#FF0000") == Theme.dark)
+
+        let oceanLight = Theme.make(colorScheme: .light, preset: .ocean, customHex: Theme.defaultCustomHex)
+        let sageLight = Theme.make(colorScheme: .light, preset: .sage, customHex: Theme.defaultCustomHex)
+        #expect(oceanLight != Theme.light)
+        #expect(oceanLight != sageLight)
+
+        // Normalize valid 3/6-digit hex and fall back on invalid input.
+        #expect(Theme.normalizedHex("abc") == "#AABBCC")
+        #expect(Theme.normalizedHex("  #3b74d8 ") == "#3B74D8")
+        #expect(Theme.normalizedHex("not-a-hex", fallback: "#123456") == "#123456")
+
+        // All presets and extreme custom seeds (bright yellow, white, black, vivid violet)
+        // must keep accent luminance low enough for crisp white text on buttons & sidebar pills.
+        let extremeHexes = ["#FFEE00", "#00FF88", "#FFFFFF", "#000000", "#8B5CF6", "#FF3B30"]
+        for scheme in [ColorScheme.light, .dark] {
+            let maxAllowedLuminance: CGFloat = (scheme == .dark) ? 0.26 : 0.22
+            for preset in ThemePreset.builtInPresets where preset != .default {
+                let theme = Theme.make(colorScheme: scheme, preset: preset, customHex: Theme.defaultCustomHex)
+                #expect(Theme.relativeLuminance(of: NSColor(theme.accent)) <= maxAllowedLuminance)
+            }
+            for hex in extremeHexes {
+                let theme = Theme.make(colorScheme: scheme, preset: .custom, customHex: hex)
+                #expect(theme.themeKey == "custom:\(hex)")
+                #expect(Theme.relativeLuminance(of: NSColor(theme.accent)) <= maxAllowedLuminance)
+            }
+        }
+    }
+
+    @Test func appearanceManagerPersistsAndResetsThemeSelection() {
+        let suiteName = "lino.tests.appearance.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let manager = AppearanceManager(userDefaults: defaults)
+        #expect(manager.themePreset == .default)
+        #expect(manager.lightTheme == Theme.light)
+        #expect(manager.darkTheme == Theme.dark)
+
+        manager.selectThemePreset(.lavender)
+        #expect(manager.themePreset == .lavender)
+        #expect(manager.lightTheme.themeKey == "lavender")
+        #expect(manager.darkTheme.themeKey == "lavender")
+
+        manager.setCustomThemeHex("#ff6600")
+        #expect(manager.themePreset == .custom)
+        #expect(manager.customThemeHex == "#FF6600")
+        #expect(manager.lightTheme.themeKey == "custom:#FF6600")
+
+        // Reload from persisted defaults
+        let reloaded = AppearanceManager(userDefaults: defaults)
+        #expect(reloaded.themePreset == .custom)
+        #expect(reloaded.customThemeHex == "#FF6600")
+        #expect(reloaded.lightTheme == manager.lightTheme)
+        #expect(reloaded.darkTheme == manager.darkTheme)
+
+        reloaded.resetThemeToDefault()
+        #expect(reloaded.themePreset == .default)
+        #expect(reloaded.lightTheme == Theme.light)
+        #expect(reloaded.darkTheme == Theme.dark)
+    }
 }

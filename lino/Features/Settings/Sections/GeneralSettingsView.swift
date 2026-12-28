@@ -178,20 +178,14 @@ struct GeneralSettingsView: View {
                     .frame(width: 28, height: 28)
                     .foregroundStyle(theme.foreground.opacity(0.75))
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text("Lino Browser")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(theme.foreground)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("Lino Browser")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(theme.foreground)
 
-                        Text(getAppVersion())
-                            .font(.system(size: 12).monospacedDigit())
-                            .foregroundStyle(theme.mutedForeground.opacity(0.7))
-                    }
-
-                    Text("Fast, secure, and beautiful browser built for macOS")
-                        .font(.system(size: 12))
-                        .foregroundStyle(theme.mutedForeground)
+                    Text(getAppVersion())
+                        .font(.system(size: 12).monospacedDigit())
+                        .foregroundStyle(theme.mutedForeground.opacity(0.7))
                 }
 
                 Spacer(minLength: 12)

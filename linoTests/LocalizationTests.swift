@@ -23,5 +23,9 @@ struct LocalizationTests {
         #expect(L10n.string("Keep More Tabs", locale: zhHans) == "多标签优先")
         #expect(L10n.string("Keep Site Active", locale: zhHans) == "保持此网站始终活跃")
         #expect(L10n.string("Always active sites", locale: zhHans) == "始终保持活跃的网站")
+        #expect(L10n.string("Theme color", locale: en) == "Theme color")
+        #expect(L10n.string("Theme color", locale: zhHans) == "主题颜色")
+        #expect(L10n.string("Custom color", locale: zhHans) == "自定义颜色")
+        #expect(L10n.string("Ocean", locale: zhHans) == "海洋蓝")
     }
 }
