@@ -123,8 +123,7 @@ enum DuckDuckGoAutofillScriptBuilder {
                 const outgoing = [];
                 let anyRemoved = false;
                 const hasInputsInDoc = document.getElementsByTagName("input").length > 0;
-                const maxMutations = Math.min(mutationList.length, 200);
-                for (let mIdx = 0; mIdx < maxMutations; mIdx++) {
+                for (let mIdx = 0; mIdx < mutationList.length; mIdx++) {
                   const mutationRecord = mutationList[mIdx];
                   if (mutationRecord.type === "childList") {
                     if (mutationRecord.removedNodes.length > 0) anyRemoved = true;
@@ -137,9 +136,7 @@ enum DuckDuckGoAutofillScriptBuilder {
                       if (addedNode.tagName === "INPUT") {
                         const tp = (addedNode.type || "text").toLowerCase();
                         if (tp === "checkbox" || tp === "radio" || tp === "hidden" || tp === "button" || tp === "submit" || tp === "range") continue;
-                      } else if (addedNode.shadowRoot) {
-                        if (!addedNode.shadowRoot.querySelector("input")) continue;
-                      } else {
+                      } else if (!addedNode.shadowRoot) {
                         if (!hasInputsInDoc) continue;
                         const ins = addedNode.getElementsByTagName("input");
                         if (ins.length === 0) continue;
@@ -520,59 +517,6 @@ enum DuckDuckGoAutofillScriptBuilder {
             if (!window.isSecureContext && location.protocol !== "http:") return false;
         """
         patched = patched.replacingOccurrences(of: secureContextTarget, with: secureContextReplacement)
-
-        // Avoid allocating a full-DOM StaticNodeList in isFormLikelyToBeUsedAsPageWrapper on huge SPAs.
-        let pageWrapperTarget = """
-          function isFormLikelyToBeUsedAsPageWrapper(form) {
-            if (form.parentElement !== document.body) return false;
-            const formChildren = form.querySelectorAll("*").length;
-            if (formChildren < 100) return false;
-            const bodyChildren = document.body.querySelectorAll("*").length;
-            const formChildrenPercentage = formChildren * 100 / bodyChildren;
-            return formChildrenPercentage > 50;
-          }
-        """
-        let pageWrapperReplacement = """
-          function isFormLikelyToBeUsedAsPageWrapper(form) {
-            if (form.parentElement !== document.body) return false;
-            const formChildren = form.getElementsByTagName("*").length;
-            if (formChildren < 100) return false;
-            const bodyChildren = document.body.getElementsByTagName("*").length;
-            const formChildrenPercentage = formChildren * 100 / bodyChildren;
-            return formChildrenPercentage > 50;
-          }
-        """
-        patched = patched.replacingOccurrences(of: pageWrapperTarget, with: pageWrapperReplacement)
-
-        let treeWalkerTarget = """
-          function runWithTreeWalker(root, callback) {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-            let node = walker.currentNode;
-            while (node) {
-              const result = callback(node);
-              if (result === true) return true;
-              node = walker.nextNode();
-            }
-            return false;
-          }
-        """
-        let treeWalkerReplacement = """
-          function runWithTreeWalker(root, callback, maxNodes = 2500) {
-            const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-            let node = walker.currentNode;
-            let visited = 0;
-            const deadline = performance.now() + 6;
-            while (node && visited < maxNodes) {
-              if ((visited & 127) === 127 && performance.now() >= deadline) break;
-              visited += 1;
-              const result = callback(node);
-              if (result === true) return true;
-              node = walker.nextNode();
-            }
-            return false;
-          }
-        """
-        patched = patched.replacingOccurrences(of: treeWalkerTarget, with: treeWalkerReplacement)
 
         let shadowTreeTarget = """
           function findElementsInShadowTree(root, selector) {

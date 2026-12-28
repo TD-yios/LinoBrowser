@@ -330,9 +330,6 @@ struct PasswordAutofillTests {
         #expect(script.contains("window.__linoPendingAutofillFocus === input"))
         #expect(script.contains("window.addEventListener(\"pagehide\""))
         #expect(script.contains("验证码|校验码|动态码"))
-        #expect(script.contains("form.getElementsByTagName(\"*\").length"))
-        #expect(script.contains("function runWithTreeWalker(root, callback, maxNodes = 2500)"))
-        #expect(script.contains("if (!addedNode.shadowRoot.querySelector(\"input\")) continue;"))
         #expect(!script.contains("if (t.tagName === 'INPUT' || t.shadowRoot)"))
 
         let loader = DuckDuckGoAutofillScriptBuilder.buildLoaderScript(secret: secret)
