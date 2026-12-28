@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 12px 16px;
+    font: 13px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+    color: -apple-system-label;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+  li {
+    margin: 5px 0;
+  }
+</style>
+</head>
+<body>
+  <h2>Lino 1.7.5 更新内容</h2>
+  <ul>
+    <li><strong>主题配色与自定义取色</strong>：外观设置新增多套内置主题配色预设与自定义颜色选择器，支持浅色/深色模式自动对比度适配，并实时同步窗口色调。</li>
+    <li><strong>地址栏与导航恢复修复</strong>：修复加载失败重试时的 Profile 匹配与延迟重试覆盖输入问题，未改动地址直接收起输入栏，并保留快速回车时的内联补全与连续重载目标（感谢 <code>@fimreal</code> 贡献 PR #7）。</li>
+    <li><strong>标签切换体验优化</strong>：切换标签页时保留页面内部滚动容器位置，保持已缓存网站图标挂载以减少闪烁。</li>
+    <li><strong>Agent 自动化修复</strong>：修复过期加载等待问题，持久化离屏视口尺寸，并支持像素级精确的 PNG 截图。</li>
+  </ul>
+</body>
+</html>

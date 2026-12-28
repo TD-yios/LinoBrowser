@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0;
+    padding: 12px 16px;
+    font: 13px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    color: -apple-system-label;
+  }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  ul {
+    margin: 0;
+    padding-left: 18px;
+  }
+  li {
+    margin: 5px 0;
+  }
+</style>
+</head>
+<body>
+  <h2>What’s New in Lino 1.7.5</h2>
+  <ul>
+    <li><strong>Theme Color Presets &amp; Custom Picker</strong> — Added built-in theme color palettes and a custom color picker in Appearance Settings, with contrast-safe light/dark derivation and live window tint sync.</li>
+    <li><strong>URL Bar &amp; Navigation Recovery Fixes</strong> — Retried failed loads on the active profile, invalidated stale deferred retries before commit, dismissed unchanged URL input cleanly, and preserved inline completion on fast return as well as retry targets across repeated reloads (thanks to <code>@fimreal</code> in #7).</li>
+    <li><strong>Tab Switching Polish</strong> — Preserved inner scrollable container positions across tab switches and kept cached favicons mounted to prevent flicker.</li>
+    <li><strong>Agent &amp; Offscreen Viewport Fixes</strong> — Prevented stale load waits, persisted offscreen viewports, and added pixel-accurate PNG screenshot support.</li>
+  </ul>
+</body>
+</html>
