@@ -542,4 +542,128 @@ struct WebExtensionsTests {
         #expect(!FileManager.default.fileExists(atPath: spaceADir.path))
         #expect(store.extensions(for: spaceB).count == 1)
     }
+
+    @Test @MainActor func extensionContextExposesBrowserUserAgentAndReopensNativePopupCleanly() async throws {
+        guard #available(macOS 15.4, *) else { return }
+
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storeDir = root.appendingPathComponent("store", isDirectory: true)
+        let extDir = root.appendingPathComponent("ua-popup-ext", isDirectory: true)
+        try FileManager.default.createDirectory(at: extDir, withIntermediateDirectories: true)
+
+        // Mirrors Bitwarden's PlatformUtilsService.getDevice() and BrowserApi.isSafariApi detection.
+        let manifest = """
+        {
+          "manifest_version": 3,
+          "name": "UA & Popup Lifecycle Extension",
+          "version": "1.0.0",
+          "permissions": ["storage"],
+          "background": { "service_worker": "bg.js" },
+          "action": { "default_popup": "popup.html" }
+        }
+        """
+        let bgJS = """
+        const ua = navigator.userAgent || "";
+        const isChrome = typeof chrome !== "undefined" && ua.indexOf(" Chrome/") !== -1;
+        const isSafariApi = ua.indexOf(" Safari/") !== -1 && ua.indexOf(" Chrome/") === -1 && ua.indexOf(" Chromium/") === -1;
+        chrome.storage.local.set({ bgUA: ua, bgIsChrome: isChrome, bgIsSafariApi: isSafariApi });
+        """
+        let popupHTML = """
+        <!doctype html>
+        <html>
+        <head><meta charset="utf-8"><style>body { width: 320px; height: 240px; margin: 0; }</style></head>
+        <body>
+          <div id="loading">loading</div>
+          <script src="popup.js"></script>
+        </body>
+        </html>
+        """
+        let popupJS = """
+        (function() {
+          const ua = navigator.userAgent || "";
+          const isChrome = Boolean(globalThis.chrome && ua.indexOf(" Chrome/") !== -1);
+          const isSafari = ua.indexOf(" Safari/") !== -1;
+          const isSafariApi = isSafari && ua.indexOf(" Chrome/") === -1 && ua.indexOf(" Chromium/") === -1;
+          const device = isChrome ? 2 : (isSafari ? 13 : null);
+          // Bitwarden crashes here with TypeError: null is not an object when device is null.
+          const deviceType = device.toString();
+          document.body.innerHTML = `<div id="ready" data-device="${deviceType}" data-safari-api="${isSafariApi}">${ua}</div>`;
+        })();
+        """
+        try manifest.write(to: extDir.appendingPathComponent("manifest.json"), atomically: true, encoding: .utf8)
+        try bgJS.write(to: extDir.appendingPathComponent("bg.js"), atomically: true, encoding: .utf8)
+        try popupHTML.write(to: extDir.appendingPathComponent("popup.html"), atomically: true, encoding: .utf8)
+        try popupJS.write(to: extDir.appendingPathComponent("popup.js"), atomically: true, encoding: .utf8)
+
+        let store = WebExtensionStore(baseDirectory: storeDir)
+        let manager = WebExtensionManager(store: store)
+        let spaceID = UUID()
+
+        let candidate = try store.prepareInstallCandidate(from: extDir, spaceID: spaceID)
+        let record = try store.commitInstall(candidate: candidate, allowInPrivateBrowsing: true)
+        store.setEnabled(true, for: record.id, in: spaceID)
+
+        let controller = manager.controller(for: spaceID, isPrivate: true)
+        defer { manager.releasePrivateController(for: spaceID) }
+
+        let configuredAppName = controller.configuration.webViewConfiguration?.applicationNameForUserAgent ?? ""
+        #expect(configuredAppName.contains("Chrome/"))
+        #expect(configuredAppName.contains("Safari/"))
+
+        await manager.syncExtensions(for: spaceID, isPrivate: true)
+        let context = try #require(manager.loadedContext(for: record.id, spaceID: spaceID, isPrivate: true))
+
+        // Host an offscreen window + anchor so openPopup uses the real native action popover path.
+        let window = NSWindow(
+            contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 300),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let anchor = NSView(frame: NSRect(x: 340, y: 250, width: 30, height: 30))
+        window.contentView?.addSubview(anchor)
+        window.orderFront(nil)
+        defer { window.close() }
+
+        func waitForReadyPopup(action: WKWebExtension.Action) async -> String? {
+            for _ in 0..<25 {
+                if let wv = action.popupWebView,
+                   let ready = try? await wv.evaluateJavaScript("""
+                       (function() {
+                           const el = document.getElementById('ready');
+                           if (!el) return null;
+                           return JSON.stringify({
+                               device: el.dataset.device,
+                               safariApi: el.dataset.safariApi,
+                               ua: el.textContent
+                           });
+                       })()
+                   """) as? String
+                {
+                    return ready
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return nil
+        }
+
+        // First open: popup must initialize past #loading without hitting Safari native-app mode.
+        await manager.openPopup(for: record, isPrivate: true, relativeTo: anchor)
+        let action = try #require(context.action(for: nil))
+        let firstReady = try #require(await waitForReadyPopup(action: action))
+        #expect(firstReady.contains(#""device":"2""#))
+        #expect(firstReady.contains(#""safariApi":"false""#))
+        #expect(firstReady.contains(" Chrome/"))
+
+        // Close popover and wait for didCloseNotification cleanup, then reopen a second time.
+        action.popupPopover?.close()
+        try? await Task.sleep(nanoseconds: 250_000_000)
+
+        await manager.openPopup(for: record, isPrivate: true, relativeTo: anchor)
+        let secondReady = try #require(await waitForReadyPopup(action: action))
+        #expect(secondReady.contains(#""device":"2""#))
+        #expect(secondReady.contains(#""safariApi":"false""#))
+    }
 }

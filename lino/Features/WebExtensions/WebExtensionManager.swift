@@ -110,6 +110,12 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate, Obs
 
     static let shared = WebExtensionManager()
 
+    /// Appended to `navigator.userAgent` inside extension contexts (background workers/pages,
+    /// popups, options) so extensions that sniff browser identity (e.g. Bitwarden's
+    /// `PlatformUtilsService.getDevice()`) resolve a browser type without triggering
+    /// Safari App Extension `sendNativeMessage` loops.
+    static let extensionApplicationNameForUserAgent = "Chrome/145.0.0.0 Safari/605.1.15"
+
     @Published private(set) var loadErrorsByID: [UUID: String] = [:]
 
     private let store: WebExtensionStore
@@ -238,6 +244,9 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate, Obs
         if let dataStore {
             configuration.defaultWebsiteDataStore = dataStore
         }
+        let extWebViewConfig = configuration.webViewConfiguration ?? WKWebViewConfiguration()
+        extWebViewConfig.applicationNameForUserAgent = Self.extensionApplicationNameForUserAgent
+        configuration.webViewConfiguration = extWebViewConfig
 
         let controller = WKWebExtensionController(configuration: configuration)
         controller.delegate = self
@@ -543,11 +552,11 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate, Obs
             forName: NSPopover.didCloseNotification,
             object: popover,
             queue: .main
-        ) { [weak self, weak action, weak popover, weak trackedWebView = action.popupWebView] _ in
-            Task { @MainActor [weak self, weak action, weak popover, weak trackedWebView] in
-                let popupWV = action?.popupWebView ?? trackedWebView
+        ) { [weak self, weak action, weak popover] _ in
+            Task { @MainActor [weak self, weak action, weak popover] in
+                // WebKit owns and reuses action.popupWebView across opens; let closePopup() manage
+                // unloading instead of force-closing it via teardownGUIWebView.
                 action?.closePopup()
-                Self.teardownGUIWebView(popupWV)
                 if let self, self.activePopupPopover === popover || self.activePopupPopover == nil {
                     if let token = self.activePopupCloseObserver {
                         NotificationCenter.default.removeObserver(token)
@@ -568,10 +577,8 @@ final class WebExtensionManager: NSObject, WKWebExtensionControllerDelegate, Obs
             activePopupCloseObserver = nil
         }
         if let action = activePopupAction {
-            let popupWV = action.popupWebView
             activePopupPopover?.performClose(nil)
             action.closePopup()
-            Self.teardownGUIWebView(popupWV)
         } else {
             activePopupPopover?.performClose(nil)
         }

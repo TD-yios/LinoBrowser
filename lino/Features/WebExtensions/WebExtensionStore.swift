@@ -11,7 +11,7 @@ final class WebExtensionStore: ObservableObject {
     static let shared = WebExtensionStore()
 
     private static let maxRemoteDownloadBytes = 100 * 1024 * 1024 // 100 MB
-    private static let chromeCRXProdVersion = "131.0.6778.204"
+    private static let chromeCRXProdVersion = "145.0.0.0"
 
     enum RemoteExtensionSource: Equatable, Sendable {
         case chromeWebStore(id: String)
