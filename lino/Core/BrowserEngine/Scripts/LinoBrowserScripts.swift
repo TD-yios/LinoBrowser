@@ -1053,11 +1053,31 @@ enum LinoBrowserScripts {
                     const css = el.textContent;
                     const existing = parked.get(css);
                     if (existing && existing.parentNode === head && existing.textContent === css) {
-                        return true;
+                        if (existing === el) {
+                            parked.delete(css);
+                            parked.set(css, el);
+                            return true;
+                        }
+                        // Another identical <style> is already parked; allow this duplicate to be removed.
+                        return false;
                     }
+                    if (existing) parked.delete(css);
                     if (parked.size >= MAX_PARKED) {
-                        const oldestKey = parked.keys().next().value;
-                        parked.delete(oldestKey);
+                        let evicted = false;
+                        for (const [oldKey, oldEl] of parked) {
+                            if (!oldEl || oldEl.parentNode !== head || oldEl.textContent !== oldKey) {
+                                parked.delete(oldKey);
+                                evicted = true;
+                                break;
+                            }
+                            if (canParkStyle(oldEl)) {
+                                parked.delete(oldKey);
+                                origHeadRemoveChild.call(head, oldEl);
+                                evicted = true;
+                                break;
+                            }
+                        }
+                        if (!evicted) return false;
                     }
                     parked.set(css, el);
                     return true;
@@ -1070,6 +1090,11 @@ enum LinoBrowserScripts {
                     if (!css) return false;
                     const existing = parked.get(css);
                     if (existing && existing.parentNode === head && existing.textContent === css) {
+                        parked.delete(css);
+                        parked.set(css, existing);
+                        if (child === existing) {
+                            return true;
+                        }
                         if (detachedPool.childNodes.length >= MAX_PARKED && detachedPool.firstChild) {
                             detachedPool.removeChild(detachedPool.firstChild);
                         }

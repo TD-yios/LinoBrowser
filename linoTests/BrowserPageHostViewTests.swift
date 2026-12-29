@@ -2226,7 +2226,35 @@ struct BrowserPageHostViewTests {
           sTip2.parentNode.removeChild(sTip2);
           out.legacyParentRemoveWorked = (sTip2.parentNode === null);
 
-          // 7. Node.prototype.removeChild and Element.prototype.remove remain native (not wrapped).
+          // 7. Re-inserting the SAME parked <style> node via appendChild / insertBefore / append
+          // must keep it attached in <head> with a live sheet (never move it to detachedPool).
+          const retSameAppendChild = head.appendChild(sTip1);
+          out.sameAppendChildStaysInHead = (retSameAppendChild === sTip1 && sTip1.parentNode === head && sTip1.sheet !== null);
+          const retSameInsertBefore = head.insertBefore(sTip1, head.firstChild);
+          out.sameInsertBeforeStaysInHead = (retSameInsertBefore === sTip1 && sTip1.parentNode === head && sTip1.sheet !== null);
+          head.append(sTip1);
+          out.sameAppendStaysInHead = (sTip1.parentNode === head && sTip1.sheet !== null);
+
+          // 8. Eviction above MAX_PARKED (32) removes the oldest unused <style> from <head>
+          // instead of leaking orphans, while keeping actively-matching parked styles intact.
+          const liveTip = document.createElement('div');
+          liveTip.className = 'mat-mdc-tooltip';
+          document.body.appendChild(liveTip);
+          const baseStylesBeforeBurst = head.querySelectorAll('style').length;
+          const burstStyles = [];
+          for (let i = 0; i < 40; i++) {
+            const st = document.createElement('style');
+            st.textContent = `.burst-unused-${i} { opacity: 0.5; }`;
+            head.appendChild(st);
+            st.remove();
+            burstStyles.push(st);
+          }
+          out.liveParkedPreserved = (sTip1.parentNode === head && sTip1.sheet !== null);
+          out.oldestUnusedEvicted = (burstStyles[0].parentNode === null);
+          out.headStyleCountBounded = (head.querySelectorAll('style').length <= 32 + baseStylesBeforeBurst);
+          liveTip.remove();
+
+          // 9. Node.prototype.removeChild and Element.prototype.remove remain native (not wrapped).
           out.nodeProtoClean = Node.prototype.removeChild.toString().includes('[native code]');
           out.elemProtoClean = Element.prototype.remove.toString().includes('[native code]');
 
@@ -2246,6 +2274,12 @@ struct BrowserPageHostViewTests {
         #expect(parsed["noDuplicateInHead"] as? Bool == true)
         #expect(parsed["reusedHasSafeParent"] as? Bool == true)
         #expect(parsed["legacyParentRemoveWorked"] as? Bool == true)
+        #expect(parsed["sameAppendChildStaysInHead"] as? Bool == true)
+        #expect(parsed["sameInsertBeforeStaysInHead"] as? Bool == true)
+        #expect(parsed["sameAppendStaysInHead"] as? Bool == true)
+        #expect(parsed["liveParkedPreserved"] as? Bool == true)
+        #expect(parsed["oldestUnusedEvicted"] as? Bool == true)
+        #expect(parsed["headStyleCountBounded"] as? Bool == true)
         #expect(parsed["nodeProtoClean"] as? Bool == true)
         #expect(parsed["elemProtoClean"] as? Bool == true)
     }
