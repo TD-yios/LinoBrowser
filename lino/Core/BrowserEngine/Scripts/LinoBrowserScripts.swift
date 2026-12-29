@@ -913,6 +913,201 @@ enum LinoBrowserScripts {
                 configurable: true
             });
         } catch (_) {}
+
+        // Guard against WebKit's O(N) full-document style invalidation when SPA frameworks
+        // (e.g. Angular Material SharedStylesHost) repeatedly remove & re-insert transient
+        // component <style> tags (such as tooltips with @keyframes) on large DOMs (>2500 nodes).
+        // Never touches Node.prototype or Element.prototype (zero Speedometer/DOM-benchmark tax).
+        (function () {
+            try {
+                const head = document.head;
+                if (!head || typeof HTMLStyleElement === 'undefined') return;
+                const origStyleRemove = HTMLStyleElement.prototype.remove;
+                const origHeadRemoveChild = head.removeChild;
+                const origHeadAppendChild = head.appendChild;
+                const origHeadInsertBefore = head.insertBefore;
+                const origHeadAppend = head.append;
+                if (typeof origStyleRemove !== 'function'
+                    || typeof origHeadRemoveChild !== 'function'
+                    || typeof origHeadAppendChild !== 'function'
+                    || typeof origHeadInsertBefore !== 'function') {
+                    return;
+                }
+
+                const parked = new Map();
+                const detachedPool = document.createDocumentFragment();
+                const MAX_PARKED = 32;
+                const MIN_DOM_NODES = 2500;
+                const MAX_CSS_LEN = 65536;
+                const MAX_RULES = 200;
+
+                function splitTopLevelSelectors(raw) {
+                    const parts = [];
+                    let depth = 0;
+                    let quote = '';
+                    let start = 0;
+                    for (let i = 0; i < raw.length; i++) {
+                        const ch = raw[i];
+                        if (quote) {
+                            if (ch === '\\\\') { i++; continue; }
+                            if (ch === quote) quote = '';
+                            continue;
+                        }
+                        if (ch === '"' || ch === "'") { quote = ch; continue; }
+                        if (ch === '(' || ch === '[') depth++;
+                        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+                        else if (ch === ',' && depth === 0) {
+                            parts.push(raw.slice(start, i));
+                            start = i + 1;
+                        }
+                    }
+                    parts.push(raw.slice(start));
+                    return parts;
+                }
+
+                function stripPseudoForMatch(sel) {
+                    return sel
+                        .replace(/::[a-zA-Z0-9_-]+(?:\\([^)]*\\))?/g, '')
+                        .replace(/:(?:before|after|first-line|first-letter|hover|active|focus|focus-visible|focus-within|visited|target|checked)\\b/g, '')
+                        .trim();
+                }
+
+                function hasScopedRightmostSubject(sel) {
+                    let depth = 0;
+                    let quote = '';
+                    let lastSep = -1;
+                    for (let i = 0; i < sel.length; i++) {
+                        const ch = sel[i];
+                        if (quote) {
+                            if (ch === '\\\\') { i++; continue; }
+                            if (ch === quote) quote = '';
+                            continue;
+                        }
+                        if (ch === '"' || ch === "'") { quote = ch; continue; }
+                        if (ch === '(' || ch === '[') depth++;
+                        else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+                        else if (depth === 0 && (ch === ' ' || ch === '>' || ch === '+' || ch === '~')) {
+                            lastSep = i;
+                        }
+                    }
+                    const right = sel.slice(lastSep + 1);
+                    return right.includes('.')
+                        || right.includes('[')
+                        || right.includes('#')
+                        || /^[a-z][a-z0-9]*-[a-z0-9-]+$/i.test(right);
+                }
+
+                function canParkStyle(el) {
+                    if (!el || el.nodeType !== 1 || el.tagName !== 'STYLE') return false;
+                    if (el.parentNode !== head) return false;
+                    if (el.id || el.disabled || el.hasAttribute('data-vite-dev-id')) return false;
+                    const media = (el.media || '').trim().toLowerCase();
+                    if (media && media !== 'all' && media !== 'screen') return false;
+                    const css = el.textContent || '';
+                    if (!css || css.length > MAX_CSS_LEN) return false;
+                    if (document.getElementsByTagName('*').length < MIN_DOM_NODES) return false;
+                    const sheet = el.sheet;
+                    if (!sheet) return false;
+                    let rules;
+                    try {
+                        rules = sheet.cssRules;
+                    } catch (_) {
+                        return false;
+                    }
+                    if (!rules || rules.length === 0 || rules.length > MAX_RULES) return false;
+
+                    let styleRuleCount = 0;
+                    function checkRules(list) {
+                        for (let i = 0; i < list.length; i++) {
+                            const r = list[i];
+                            const t = r.type;
+                            if (t === 1) {
+                                styleRuleCount++;
+                                const rawSel = r.selectorText || '';
+                                if (!rawSel) return false;
+                                const parts = splitTopLevelSelectors(rawSel);
+                                for (let j = 0; j < parts.length; j++) {
+                                    const cleaned = stripPseudoForMatch(parts[j]);
+                                    if (!cleaned || !hasScopedRightmostSubject(cleaned)) return false;
+                                    try {
+                                        if (document.querySelector(cleaned) !== null) return false;
+                                    } catch (_) {
+                                        return false;
+                                    }
+                                }
+                            } else if (t === 7 || t === 2) {
+                                continue;
+                            } else if ((t === 4 || t === 12 || (typeof CSSContainerRule !== 'undefined' && r instanceof CSSContainerRule)) && r.cssRules) {
+                                if (!checkRules(r.cssRules)) return false;
+                            } else {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
+                    return checkRules(rules) && styleRuleCount > 0;
+                }
+
+                function tryPark(el) {
+                    if (!canParkStyle(el)) return false;
+                    const css = el.textContent;
+                    const existing = parked.get(css);
+                    if (existing && existing.parentNode === head && existing.textContent === css) {
+                        return true;
+                    }
+                    if (parked.size >= MAX_PARKED) {
+                        const oldestKey = parked.keys().next().value;
+                        parked.delete(oldestKey);
+                    }
+                    parked.set(css, el);
+                    return true;
+                }
+
+                function tryReuseParked(child) {
+                    if (!child || child.nodeType !== 1 || child.tagName !== 'STYLE') return false;
+                    if (child.id || child.disabled || child.hasAttribute('data-vite-dev-id')) return false;
+                    const css = child.textContent;
+                    if (!css) return false;
+                    const existing = parked.get(css);
+                    if (existing && existing.parentNode === head && existing.textContent === css) {
+                        if (detachedPool.childNodes.length >= MAX_PARKED && detachedPool.firstChild) {
+                            detachedPool.removeChild(detachedPool.firstChild);
+                        }
+                        // Keep a benign detached parentNode so legacy `el.parentNode.removeChild(el)` never throws.
+                        detachedPool.appendChild(child);
+                        return true;
+                    }
+                    if (existing) parked.delete(css);
+                    return false;
+                }
+
+                HTMLStyleElement.prototype.remove = function () {
+                    if (tryPark(this)) return;
+                    return origStyleRemove.call(this);
+                };
+                head.removeChild = function (child) {
+                    if (tryPark(child)) return child;
+                    return origHeadRemoveChild.call(this, child);
+                };
+                head.appendChild = function (child) {
+                    if (tryReuseParked(child)) return child;
+                    return origHeadAppendChild.call(this, child);
+                };
+                head.insertBefore = function (child, ref) {
+                    if (tryReuseParked(child)) return child;
+                    return origHeadInsertBefore.call(this, child, ref);
+                };
+                if (typeof origHeadAppend === 'function') {
+                    head.append = function (...nodes) {
+                        const forward = [];
+                        for (let i = 0; i < nodes.length; i++) {
+                            if (!tryReuseParked(nodes[i])) forward.push(nodes[i]);
+                        }
+                        if (forward.length > 0) return origHeadAppend.apply(this, forward);
+                    };
+                }
+            } catch (_) {}
+        })();
     })();
     """
 

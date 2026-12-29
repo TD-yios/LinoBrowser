@@ -473,6 +473,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var scrollSettledCallbacks: [() -> Void] = []
     private var lastNativeHoveredURL: String?
     private var hasCapturedScrollForCurrentHide = false
+    private var pendingStaticSVGReplacements: [String: String] = [:]
+    private var staticSVGFlushTask: Task<Void, Never>?
+    private var inspectedSVGURLsForCurrentNav: Set<String> = []
 
     // Find-in-page state
     private var activeFindQuery: String = ""
@@ -621,6 +624,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        Self.setResourceLoadDelegate(self, on: webView)
         webView.allowsMagnification = SettingsStore.shared.pinchToZoomPageEnabled
         // Keep WebKit's built-in gesture snapshotting disabled so SPA `history.pushState`
         // navigations never block the main thread in `_CGSHWCaptureWindowListToIOSurface`;
@@ -2681,6 +2685,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        Self.setResourceLoadDelegate(nil, on: webView)
+        staticSVGFlushTask?.cancel()
+        staticSVGFlushTask = nil
+        pendingStaticSVGReplacements.removeAll()
+        inspectedSVGURLsForCurrentNav.removeAll()
 
         if ownsUserContentController {
             let controller = webView.configuration.userContentController
@@ -3586,6 +3595,10 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         clearDeferredScrollUpdates()
         hasCapturedScrollForCurrentHide = false
         navigationGeneration &+= 1
+        staticSVGFlushTask?.cancel()
+        staticSVGFlushTask = nil
+        pendingStaticSVGReplacements.removeAll()
+        inspectedSVGURLsForCurrentNav.removeAll()
         lastNavigationErrorMessage = nil
         clearUserscriptMenuCommands()
         agentFrames.removeAll()
@@ -3637,6 +3650,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let token = pendingBackForwardToken {
             verifyBackForwardRenderedIfNeeded(token: token)
         }
+        replayCachedStaticSVGReplacementsIfNeeded()
         trimMemoryIfHeavy(isActive: true)
     }
 
@@ -4153,6 +4167,119 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             runJavaScriptPrompt: prompt,
             defaultText: defaultText,
             completion: completionHandler
+        )
+    }
+
+    // MARK: - Animated SVG Image Guard (_WKResourceLoadDelegate)
+
+    private static let setResourceLoadDelegateSelector = NSSelectorFromString("_setResourceLoadDelegate:")
+    private static let resourceLoadTypeSelector = NSSelectorFromString("resourceType")
+
+    private static func setResourceLoadDelegate(_ delegate: AnyObject?, on webView: WKWebView) {
+        guard let method = class_getInstanceMethod(type(of: webView), setResourceLoadDelegateSelector) else { return }
+        typealias SetterFn = @convention(c) (AnyObject, Selector, AnyObject?) -> Void
+        let fn = unsafeBitCast(method_getImplementation(method), to: SetterFn.self)
+        fn(webView, setResourceLoadDelegateSelector, delegate)
+    }
+
+    private static func resourceLoadType(of resourceLoad: AnyObject) -> Int? {
+        guard let method = class_getInstanceMethod(type(of: resourceLoad), resourceLoadTypeSelector) else {
+            return nil
+        }
+        typealias GetterFn = @convention(c) (AnyObject, Selector) -> Int
+        let fn = unsafeBitCast(method_getImplementation(method), to: GetterFn.self)
+        return fn(resourceLoad, resourceLoadTypeSelector)
+    }
+
+    @objc(webView:resourceLoad:didReceiveResponse:)
+    func webView(_ webView: WKWebView, resourceLoad: AnyObject, didReceiveResponse response: URLResponse) {
+        guard !isTornDown, freezeState == .active else { return }
+        guard let mime = response.mimeType,
+              mime.caseInsensitiveCompare("image/svg+xml") == .orderedSame
+        else { return }
+        guard Self.resourceLoadType(of: resourceLoad) == AnimatedSVGImageGuard.resourceTypeImage else { return }
+        guard let url = response.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else { return }
+
+        let urlString = url.absoluteString
+        guard inspectedSVGURLsForCurrentNav.insert(urlString).inserted else { return }
+
+        let proxyBinding = pageConfiguration.environmentSettings.proxyBinding
+        let socks5Port: Int?
+        if proxyBinding == .system {
+            socks5Port = nil
+        } else if proxyBinding.requiresSingBox {
+            guard let port = SingBoxManager.shared.runningPortIfMatching(
+                for: profile.identifier,
+                binding: proxyBinding,
+                customNodes: SettingsStore.shared.customProxyNodes,
+                savedProxies: SettingsStore.shared.savedProxies,
+                bypassLocalNetworks: SettingsStore.shared.proxyBypassLocalNetworks,
+                bypassRules: SettingsStore.shared.proxyBypassRules
+            ) else {
+                return
+            }
+            socks5Port = port
+        } else {
+            return
+        }
+
+        let startGen = navigationGeneration
+        let pageHost = webView.url?.host
+        let isPrivate = profile.isPrivate
+        Task { [weak self] in
+            guard let dataURL = await AnimatedSVGImageGuard.shared.inspectAndRasterizeIfHeavyAnimated(
+                url: url,
+                pageHost: pageHost,
+                isPrivate: isPrivate,
+                socks5Port: socks5Port
+            ) else { return }
+            await MainActor.run {
+                guard let self,
+                      !self.isTornDown,
+                      self.freezeState == .active,
+                      self.navigationGeneration == startGen
+                else { return }
+                self.enqueueStaticSVGReplacement(originalURL: urlString, dataURL: dataURL)
+            }
+        }
+    }
+
+    private func replayCachedStaticSVGReplacementsIfNeeded() {
+        guard !isTornDown, freezeState == .active, !profile.isPrivate else { return }
+        guard let host = webView.url?.host, !host.isEmpty else { return }
+        let cached = AnimatedSVGImageGuard.shared.cachedReplacements(forHost: host)
+        guard !cached.isEmpty else { return }
+        for (urlString, dataURL) in cached {
+            pendingStaticSVGReplacements[urlString] = dataURL
+        }
+        flushStaticSVGReplacementsNow()
+    }
+
+    private func enqueueStaticSVGReplacement(originalURL: String, dataURL: String) {
+        pendingStaticSVGReplacements[originalURL] = dataURL
+        guard staticSVGFlushTask == nil else { return }
+        staticSVGFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.flushStaticSVGReplacementsNow()
+        }
+    }
+
+    private func flushStaticSVGReplacementsNow() {
+        staticSVGFlushTask?.cancel()
+        staticSVGFlushTask = nil
+        guard !isTornDown, freezeState == .active, !pendingStaticSVGReplacements.isEmpty else { return }
+        let batch = pendingStaticSVGReplacements
+        pendingStaticSVGReplacements.removeAll()
+        webView.callAsyncJavaScript(
+            AnimatedSVGImageGuard.applyReplacementsScript,
+            arguments: ["replacements": batch],
+            in: nil,
+            in: .page,
+            completionHandler: nil
         )
     }
 }

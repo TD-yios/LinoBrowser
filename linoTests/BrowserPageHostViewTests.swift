@@ -1,5 +1,6 @@
 import AppKit
 @testable import Lino
+import Network
 import SwiftData
 import SwiftUI
 import Testing
@@ -1927,6 +1928,326 @@ struct BrowserPageHostViewTests {
 
         let afterNav = (try? await webView.evaluateJavaScript("Math.round(document.getElementById('chat').scrollTop)") as? Int) ?? -1
         #expect(afterNav == 0)
+    }
+
+    @Test func animatedSVGImageGuardClassificationSkipsStaticAndTinySpinners() {
+        let manyPaths = String(repeating: "<path d=\"M0 0 L10 10\"/>", count: 600)
+        let largeStaticSVG = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\(manyPaths)</svg>".utf8)
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(largeStaticSVG) == false)
+
+        let tinySpinnerSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+          <style>@keyframes spin{to{transform:rotate(360deg)}}circle{animation:spin 1s linear infinite}</style>
+          <circle cx="12" cy="12" r="10"/>
+        </svg>
+        """.utf8)
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(tinySpinnerSVG) == false)
+
+        let multiKeyframeSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+          <style>
+            @keyframes k0{0%{opacity:1}100%{opacity:0}}
+            @keyframes k1{0%{opacity:0}100%{opacity:1}}
+            @keyframes k2{0%{opacity:1}100%{opacity:0}}
+            @keyframes k3{0%{opacity:0}100%{opacity:1}}
+          </style>
+          <rect width="100" height="100"/>
+        </svg>
+        """.utf8)
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(multiKeyframeSVG) == true)
+
+        let manyUses = String(repeating: "<use href=\"#a\"/>", count: 35)
+        let complexUseAnimatedSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+          <style>@keyframes halo{from{transform:rotate(0)}to{transform:rotate(360deg)}}</style>
+          \(manyUses)
+        </svg>
+        """.utf8)
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(complexUseAnimatedSVG) == true)
+
+        let padded = String(repeating: " ", count: 17_000)
+        let largeSMILSVG = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"5\"><animate attributeName=\"r\" values=\"5;10\"/></circle><!--\(padded)--></svg>".utf8)
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(largeSMILSVG) == true)
+
+        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        #expect(AnimatedSVGImageGuard.isHeavyAnimatedSVG(pngHeader) == false)
+    }
+
+    @Test func animatedSVGImageGuardRasterizesAndSwapsMatchingImagesIncludingDynamicRows() async throws {
+        let svg = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 200 100">
+          <style>@keyframes k0{0%{opacity:1}100%{opacity:1}}@keyframes k1{0%{opacity:0}100%{opacity:0}}@keyframes k2{0%{opacity:0}100%{opacity:0}}@keyframes k3{0%{opacity:0}100%{opacity:0}}</style>
+          <rect width="200" height="100" fill="#ff5500"/>
+        </svg>
+        """.utf8)
+        let dataURL = try #require(await AnimatedSVGRasterizer.shared.rasterize(svgData: svg, maxDimension: 128))
+        #expect(dataURL.hasPrefix("data:image/png;base64,"))
+        let pngBytes = try #require(Data(base64Encoded: String(dataURL.dropFirst("data:image/png;base64,".count))))
+        #expect(pngBytes.starts(with: [0x89, 0x50, 0x4E, 0x47]))
+
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: LinoBrowserScripts.userScripts(),
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+        let webView = try #require(page.contentView as? WKWebView)
+
+        let targetURL = "https://cdn.example.com/user_avatar/animated_avatar.png"
+        let keepURL = "https://cdn.example.com/user_avatar/normal_avatar.png"
+        let html = """
+        <!doctype html><html><body>
+          <picture id="pic">
+            <source id="src1" srcset="\(targetURL) 2x">
+            <img id="hit" src="\(targetURL)" srcset="\(targetURL) 2x">
+          </picture>
+          <img id="keep" src="\(keepURL)">
+          <div id="feed"></div>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/")!)
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        let replacedCount = try await webView.callAsyncJavaScript(
+            AnimatedSVGImageGuard.applyReplacementsScript,
+            arguments: ["replacements": [targetURL: dataURL]],
+            in: nil,
+            contentWorld: .page
+        ) as? Int
+        #expect(replacedCount == 1)
+
+        // Append a dynamic infinite-scroll row reusing the same offending URL.
+        _ = try await webView.evaluateJavaScript("""
+            const img = document.createElement('img');
+            img.id = 'dyn';
+            img.src = '\(targetURL)';
+            document.getElementById('feed').appendChild(img);
+            true;
+        """)
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        let states = try #require(
+            try await webView.evaluateJavaScript("""
+                [
+                    document.getElementById('hit').src.startsWith('data:image/png;base64,'),
+                    document.getElementById('hit').hasAttribute('srcset'),
+                    document.getElementById('src1').hasAttribute('srcset'),
+                    document.getElementById('keep').src === '\(keepURL)',
+                    document.getElementById('dyn').src.startsWith('data:image/png;base64,')
+                ]
+            """) as? [Bool]
+        )
+        #expect(states == [true, false, false, true, true])
+    }
+
+    @Test func browserPageResourceLoadDelegateAutomaticallyRasterizesDisguisedAnimatedSVG() async throws {
+        let manyUses = String(repeating: "<use href=\"#box\"/>", count: 35)
+        let heavySVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+          <defs><rect id="box" width="200" height="200" fill="#2563eb"/></defs>
+          <style>@keyframes halo{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}g{animation:halo 1s linear infinite}</style>
+          <g>\(manyUses)</g>
+        </svg>
+        """.utf8)
+        let staticSVG = Data("""
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+          <rect width="48" height="48" fill="#10b981"/>
+        </svg>
+        """.utf8)
+
+        let listener = try NWListener(using: .tcp, on: .any)
+        let queue = DispatchQueue(label: "lino.test.svg-guard-http")
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: queue)
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+                let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let body: Data
+                let contentType: String
+                if req.contains("GET /heavy_avatar.png") {
+                    body = heavySVG
+                    contentType = "image/svg+xml"
+                } else if req.contains("GET /static_logo.svg") {
+                    body = staticSVG
+                    contentType = "image/svg+xml"
+                } else {
+                    body = Data("""
+                    <!doctype html><html><body>
+                      <img id="heavy" src="/heavy_avatar.png" width="24" height="24">
+                      <img id="logo" src="/static_logo.svg" width="24" height="24">
+                    </body></html>
+                    """.utf8)
+                    contentType = "text/html; charset=utf-8"
+                }
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                var payload = Data(header.utf8)
+                payload.append(body)
+                conn.send(content: payload, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+            }
+        }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+
+        var port: UInt16 = 0
+        for _ in 0..<40 {
+            if let p = listener.port?.rawValue, p > 0 {
+                port = p
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        try #require(port > 0)
+
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: LinoBrowserScripts.userScripts(),
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+        let webView = try #require(page.contentView as? WKWebView)
+
+        let pageURL = try #require(URL(string: "http://127.0.0.1:\(port)/"))
+        webView.load(URLRequest(url: pageURL))
+
+        var swapped = false
+        for _ in 0..<80 {
+            if let ok = try? await webView.evaluateJavaScript(
+                "document.getElementById('heavy')?.src.startsWith('data:image/png;base64,') === true"
+            ) as? Bool, ok {
+                swapped = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        #expect(swapped == true)
+
+        let logoUnchanged = (try? await webView.evaluateJavaScript(
+            "document.getElementById('logo')?.src.endsWith('/static_logo.svg') === true"
+        ) as? Bool) ?? false
+        #expect(logoUnchanged == true)
+
+        // Regression check: non-nil SingBox proxy port must never deadlock `AnimatedSVGImageGuard.lock`.
+        let proxyURL = try #require(URL(string: "http://127.0.0.1:1/nonexistent.svg"))
+        _ = await AnimatedSVGImageGuard.shared.inspectAndRasterizeIfHeavyAnimated(
+            url: proxyURL,
+            pageHost: "127.0.0.1",
+            isPrivate: true,
+            socks5Port: 1
+        )
+        _ = AnimatedSVGImageGuard.shared.cachedReplacements(forHost: "127.0.0.1")
+    }
+
+    @Test func dynamicStyleChurnGuardParksUnusedComponentStylesAndPreservesActiveOrGlobalRemovals() async throws {
+        let profile = BrowserEngineProfile(identifier: UUID(), isPrivate: true)
+        let config = BrowserPageConfiguration.linoDefault(
+            userScripts: LinoBrowserScripts.userScripts(),
+            privacySettings: SpacePrivacySettings()
+        )
+        let page = BrowserPage(profile: profile, configuration: config, delegate: nil)
+        defer { page.teardown() }
+        let webView = try #require(page.contentView as? WKWebView)
+
+        let html = """
+        <!doctype html><html><head></head><body>
+          <div id="live" class="live-card">hello</div>
+          <div id="bulk"></div>
+        </body></html>
+        """
+        webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/")!)
+
+        var ready = false
+        for _ in 0..<40 {
+            if let ok = try? await webView.evaluateJavaScript(
+                "document.readyState === 'complete' && HTMLStyleElement.prototype.remove !== Element.prototype.remove"
+            ) as? Bool, ok {
+                ready = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        try #require(ready)
+
+        let resultJSON = try #require(try await webView.evaluateJavaScript("""
+        (() => {
+          const out = {};
+          const head = document.head;
+
+          // 1. Small DOM (<2500 nodes): unused component <style> is removed normally.
+          const sSmall = document.createElement('style');
+          sSmall.textContent = '.unused-small { color: red; }';
+          head.appendChild(sSmall);
+          sSmall.remove();
+          out.smallRemoved = (sSmall.parentNode === null);
+
+          // 2. Grow DOM above 2500 nodes.
+          document.getElementById('bulk').innerHTML = '<span>x</span>'.repeat(2600);
+          out.domCount = document.getElementsByTagName('*').length;
+
+          // 3. Global rule (`body { overflow: hidden }`) must NOT be parked.
+          const sGlobal = document.createElement('style');
+          sGlobal.textContent = 'body { overflow: hidden; }';
+          head.appendChild(sGlobal);
+          sGlobal.remove();
+          out.globalRemoved = (sGlobal.parentNode === null);
+
+          // 4. Rule matching a live element (`.live-card`) must NOT be parked (even with :hover).
+          const sActive = document.createElement('style');
+          sActive.textContent = '.live-card:hover { color: green; }';
+          head.appendChild(sActive);
+          sActive.remove();
+          out.activeRemoved = (sActive.parentNode === null);
+
+          // 5. Named `<style id="theme">` must NOT be parked.
+          const sNamed = document.createElement('style');
+          sNamed.id = 'theme';
+          sNamed.textContent = '.unused-theme { color: blue; }';
+          head.appendChild(sNamed);
+          sNamed.remove();
+          out.namedRemoved = (sNamed.parentNode === null);
+
+          // 6. Unused component tooltip <style> with @keyframes, custom element tag, and @container IS parked and reused.
+          const tipCss = 'mat-menu { display: none; } .mat-mdc-tooltip { opacity: 1; } .mat-mdc-tooltip::before { content: ""; } @container (min-width: 100px) { .mat-mdc-tooltip { opacity: 0.9; } } @keyframes mat-mdc-tooltip-show { from { opacity: 0; } to { opacity: 1; } }';
+          const sTip1 = document.createElement('style');
+          sTip1.textContent = tipCss;
+          head.appendChild(sTip1);
+          const countAfterFirstAdd = head.querySelectorAll('style').length;
+          sTip1.remove();
+          out.tipParkedInHead = (sTip1.parentNode === head);
+
+          const sTip2 = document.createElement('style');
+          sTip2.textContent = tipCss;
+          const ret = head.appendChild(sTip2);
+          out.reAddReturnsChild = (ret === sTip2);
+          out.noDuplicateInHead = (head.querySelectorAll('style').length === countAfterFirstAdd);
+          out.reusedHasSafeParent = (sTip2.parentNode !== null && sTip2.parentNode !== head);
+          sTip2.parentNode.removeChild(sTip2);
+          out.legacyParentRemoveWorked = (sTip2.parentNode === null);
+
+          // 7. Node.prototype.removeChild and Element.prototype.remove remain native (not wrapped).
+          out.nodeProtoClean = Node.prototype.removeChild.toString().includes('[native code]');
+          out.elemProtoClean = Element.prototype.remove.toString().includes('[native code]');
+
+          return JSON.stringify(out);
+        })()
+        """) as? String)
+
+        let data = try #require(resultJSON.data(using: .utf8))
+        let parsed = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect((parsed["domCount"] as? Int ?? 0) >= 2500)
+        #expect(parsed["smallRemoved"] as? Bool == true)
+        #expect(parsed["globalRemoved"] as? Bool == true)
+        #expect(parsed["activeRemoved"] as? Bool == true)
+        #expect(parsed["namedRemoved"] as? Bool == true)
+        #expect(parsed["tipParkedInHead"] as? Bool == true)
+        #expect(parsed["reAddReturnsChild"] as? Bool == true)
+        #expect(parsed["noDuplicateInHead"] as? Bool == true)
+        #expect(parsed["reusedHasSafeParent"] as? Bool == true)
+        #expect(parsed["legacyParentRemoveWorked"] as? Bool == true)
+        #expect(parsed["nodeProtoClean"] as? Bool == true)
+        #expect(parsed["elemProtoClean"] as? Bool == true)
     }
 
     private func makeHost() -> BrowserPageHostView {
