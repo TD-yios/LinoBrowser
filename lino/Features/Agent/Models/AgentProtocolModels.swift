@@ -95,7 +95,8 @@ enum AgentFilePathPolicy {
         var unique: [URL] = []
         var seen: Set<String> = []
         for root in roots {
-            let resolved = root.resolvingSymlinksInPath().standardizedFileURL
+            let resolved = (try? resolvePathFollowingDanglingSymlinks(root.path))
+                ?? root.resolvingSymlinksInPath().standardizedFileURL
             let key = resolved.path
             if seen.insert(key).inserted {
                 unique.append(resolved)
@@ -110,37 +111,19 @@ enum AgentFilePathPolicy {
             throw AgentError(code: .invalidParams, message: "Output path must not be empty.")
         }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        let rawURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        let canonical = try resolvePathFollowingDanglingSymlinks(expanded)
         let fm = FileManager.default
-
-        // Walk up to the deepest existing ancestor so we can resolve any intermediate symlinks cleanly
-        var existingAncestor = rawURL
-        var trailingComponents: [String] = []
-        while !fm.fileExists(atPath: existingAncestor.path) {
-            let last = existingAncestor.lastPathComponent
-            let parent = existingAncestor.deletingLastPathComponent()
-            if parent.path == existingAncestor.path { break }
-            trailingComponents.insert(last, at: 0)
-            existingAncestor = parent
-        }
-
-        // If target already exists, reject if it is a symlink pointing outside allowed roots or is a directory
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: rawURL.path, isDirectory: &isDir), isDir.boolValue {
-            throw AgentError(code: .invalidParams, message: "Output path is a directory: \(rawPath)")
-        }
-
-        var canonical = existingAncestor.resolvingSymlinksInPath().standardizedFileURL
-        for comp in trailingComponents {
-            canonical.appendPathComponent(comp)
-        }
-        canonical = canonical.standardizedFileURL
 
         guard isUnderAllowedRoot(canonical) else {
             throw AgentError(
                 code: .unauthorized,
                 message: "Output path '\(rawPath)' is outside allowed directories (/tmp, temporary directory, ~/Downloads)."
             )
+        }
+
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: canonical.path, isDirectory: &isDir), isDir.boolValue {
+            throw AgentError(code: .invalidParams, message: "Output path is a directory: \(rawPath)")
         }
 
         let parentDir = canonical.deletingLastPathComponent()
@@ -156,8 +139,7 @@ enum AgentFilePathPolicy {
             throw AgentError(code: .invalidParams, message: "Upload file path must not be empty.")
         }
         let expanded = (trimmed as NSString).expandingTildeInPath
-        let rawURL = URL(fileURLWithPath: expanded)
-        let canonical = rawURL.resolvingSymlinksInPath().standardizedFileURL
+        let canonical = try resolvePathFollowingDanglingSymlinks(expanded)
 
         guard isUnderAllowedRoot(canonical) else {
             throw AgentError(
@@ -174,6 +156,49 @@ enum AgentFilePathPolicy {
             throw AgentError(code: .invalidParams, message: "Upload path must be a regular file, not a directory: \(rawPath)")
         }
         return canonical
+    }
+
+    /// Walks path components via `destinationOfSymbolicLink` so dangling symlinks and
+    /// intermediate symlink chains are canonicalized before the allow-list check.
+    private static func resolvePathFollowingDanglingSymlinks(_ rawPath: String) throws -> URL {
+        let fm = FileManager.default
+        let absPath = URL(fileURLWithPath: rawPath).path
+        var resolved = URL(fileURLWithPath: "/")
+        var pending = absPath.split(separator: "/").map(String.init)
+        var symlinkCount = 0
+        let maxSymlinks = 40
+
+        var idx = 0
+        while idx < pending.count {
+            let comp = pending[idx]
+            idx += 1
+
+            if comp.isEmpty || comp == "." {
+                continue
+            }
+            if comp == ".." {
+                if resolved.path != "/" {
+                    resolved.deleteLastPathComponent()
+                }
+                continue
+            }
+
+            let candidate = resolved.appendingPathComponent(comp)
+            if let dest = try? fm.destinationOfSymbolicLink(atPath: candidate.path) {
+                symlinkCount += 1
+                if symlinkCount > maxSymlinks {
+                    throw AgentError(code: .invalidParams, message: "Too many symbolic links in path: \(rawPath)")
+                }
+                if dest.hasPrefix("/") {
+                    resolved = URL(fileURLWithPath: "/")
+                }
+                pending = dest.split(separator: "/").map(String.init) + pending[idx...]
+                idx = 0
+            } else {
+                resolved = candidate
+            }
+        }
+        return resolved
     }
 
     private static func isUnderAllowedRoot(_ canonicalURL: URL) -> Bool {

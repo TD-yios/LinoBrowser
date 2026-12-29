@@ -580,6 +580,64 @@ struct AgentInterfaceTests {
         } catch let err as AgentError {
             #expect(err.code == .unauthorized)
         }
+
+        // Dangling symlink at leaf pointing outside allowed roots MUST be blocked for output
+        let danglingLeaf = URL(fileURLWithPath: "/tmp/lino-agent-dangling-\(unique).png")
+        let outsideTarget = NSHomeDirectory() + "/.lino-agent-nonexistent-\(unique)"
+        try fm.createSymbolicLink(atPath: danglingLeaf.path, withDestinationPath: outsideTarget)
+        defer { try? fm.removeItem(at: danglingLeaf) }
+        do {
+            _ = try AgentFilePathPolicy.validateOutputURL(danglingLeaf.path)
+            Issue.record("Expected dangling leaf symlink escape to be blocked")
+        } catch let err as AgentError {
+            #expect(err.code == .unauthorized)
+        }
+
+        // Relative dangling symlink escaping /tmp MUST be blocked
+        let relativeDangling = URL(fileURLWithPath: "/tmp/lino-agent-rel-dangling-\(unique).png")
+        try fm.createSymbolicLink(atPath: relativeDangling.path, withDestinationPath: "../../etc/lino-nonexistent-\(unique)")
+        defer { try? fm.removeItem(at: relativeDangling) }
+        do {
+            _ = try AgentFilePathPolicy.validateOutputURL(relativeDangling.path)
+            Issue.record("Expected relative dangling symlink escape to be blocked")
+        } catch let err as AgentError {
+            #expect(err.code == .unauthorized)
+        }
+
+        // Dangling intermediate directory symlink pointing outside allowed roots MUST be blocked
+        let danglingDir = URL(fileURLWithPath: "/tmp/lino-agent-dangling-dir-\(unique)")
+        try fm.createSymbolicLink(atPath: danglingDir.path, withDestinationPath: outsideTarget)
+        defer { try? fm.removeItem(at: danglingDir) }
+        do {
+            _ = try AgentFilePathPolicy.validateOutputURL(danglingDir.appendingPathComponent("out.png").path)
+            Issue.record("Expected dangling intermediate directory symlink escape to be blocked")
+        } catch let err as AgentError {
+            #expect(err.code == .unauthorized)
+        }
+
+        // Symlink loop MUST be rejected cleanly instead of looping
+        let loopA = URL(fileURLWithPath: "/tmp/lino-agent-loop-a-\(unique)")
+        let loopB = URL(fileURLWithPath: "/tmp/lino-agent-loop-b-\(unique)")
+        try fm.createSymbolicLink(atPath: loopA.path, withDestinationPath: loopB.path)
+        try fm.createSymbolicLink(atPath: loopB.path, withDestinationPath: loopA.path)
+        defer {
+            try? fm.removeItem(at: loopA)
+            try? fm.removeItem(at: loopB)
+        }
+        do {
+            _ = try AgentFilePathPolicy.validateOutputURL(loopA.path)
+            Issue.record("Expected symlink loop to fail")
+        } catch let err as AgentError {
+            #expect(err.code == .invalidParams)
+        }
+
+        // Dangling symlink pointing inside /tmp resolves to its canonical target inside /tmp
+        let insideLink = URL(fileURLWithPath: "/tmp/lino-agent-inside-link-\(unique).png")
+        let insideTarget = "/tmp/lino-agent-test-\(unique)/resolved.png"
+        try fm.createSymbolicLink(atPath: insideLink.path, withDestinationPath: insideTarget)
+        defer { try? fm.removeItem(at: insideLink) }
+        let resolvedInside = try AgentFilePathPolicy.validateOutputURL(insideLink.path)
+        #expect(resolvedInside.path == "/private/tmp/lino-agent-test-\(unique)/resolved.png")
     }
 
     @Test func actionServiceSegmentsMixedMetaStepsInExactOrder() {

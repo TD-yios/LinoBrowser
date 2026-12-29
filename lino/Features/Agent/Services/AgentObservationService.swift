@@ -393,7 +393,7 @@ final class AgentObservationService {
             let noteStr = notes.isEmpty ? "" : ", \(notes.joined(separator: ", "))"
 
             if let outURL = validatedOutURL {
-                try data.write(to: outURL)
+                try data.write(to: outURL, options: .atomic)
                 return [
                     "path": outURL.path,
                     "bytes": data.count,
